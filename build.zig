@@ -16,6 +16,15 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(exe);
 
+    // Test client executable
+    const test_client = b.addExecutable(.{
+        .name = "test_client",
+        .root_source_file = b.path("src/test_client.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    b.installArtifact(test_client);
+
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
     if (b.args) |args| {
@@ -24,4 +33,10 @@ pub fn build(b: *std.Build) void {
 
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
+
+    // Run test client
+    const run_test_client = b.addRunArtifact(test_client);
+    run_test_client.step.dependOn(b.getInstallStep());
+    const run_test_client_step = b.step("test-client", "Run the test client");
+    run_test_client_step.dependOn(&run_test_client.step);
 }
