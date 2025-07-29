@@ -3,17 +3,15 @@ const Server = @This();
 const std = @import("std");
 const net = std.net;
 const posix = std.posix;
+const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
+const Epoll = @import("Epoll.zig");
 const client_types = @import("client.zig");
 const Client = client_types.Client;
 const ClientList = client_types.ClientList;
 const ClientNode = client_types.ClientNode;
 
 const log = std.log.scoped(.server);
-
-// Server listener socket options and protocol
-const tpe: u32 = posix.SOCK.STREAM | posix.SOCK.NONBLOCK;
-const protocol = posix.IPPROTO.TCP;
 
 // 1 minute
 const READ_TIMEOUT_MS = 60_000;
@@ -22,43 +20,33 @@ const READ_TIMEOUT_MS = 60_000;
 // for it to create our read buffer.
 allocator: Allocator,
 
+// maximum # of allowed clients
+max: usize,
+
+loop: Epoll,
+
 // The number of clients we currently have connected
 connected: usize,
 
-// polls[0] is always our listening socket
-polls: []posix.pollfd,
+read_timeout_list: ClientList,
 
 // for creating client
 client_pool: std.heap.MemoryPool(Client),
-
-// list of clients, only client[0..connected] are valid
-clients: []*Client,
-
-// This is always polls[1..] and it's used to so that we can manipulate
-// clients and client_polls together. Necessary because polls[0] is the
-// listening socket, and we don't ever touch that.
-client_polls: []posix.pollfd,
-
-// clients ordered by when they will read-timeout
-read_timeout_list: ClientList,
-
 // for creating nodes for our read_timeout list
-client_node_pool: std.heap.MemoryPool(ClientNode),
+client_node_pool: std.heap.MemoryPool(ClientList.Node),
 
 pub fn init(allocator: Allocator, max: usize) !Server {
-    // + 1 for the listening socket
-    const polls = try allocator.alloc(posix.pollfd, max + 1);
-    errdefer allocator.free(polls);
+    const loop = try Epoll.init();
+    errdefer loop.deinit();
 
     const clients = try allocator.alloc(*Client, max);
     errdefer allocator.free(clients);
 
     return .{
-        .allocator = allocator,
-        .polls = polls,
-        .clients = clients,
-        .client_polls = polls[1..],
+        .max = max,
+        .loop = loop,
         .connected = 0,
+        .allocator = allocator,
         .read_timeout_list = .{},
         .client_pool = std.heap.MemoryPool(Client).init(allocator),
         .client_node_pool = std.heap.MemoryPool(ClientNode).init(allocator),
@@ -66,87 +54,57 @@ pub fn init(allocator: Allocator, max: usize) !Server {
 }
 
 pub fn deinit(self: *Server) void {
-    self.allocator.free(self.polls);
-    self.allocator.free(self.clients);
+    self.loop.deinit();
     self.client_pool.deinit();
     self.client_node_pool.deinit();
 }
 
 pub fn run(self: *Server, address: std.net.Address) !void {
+    const tpe: u32 = posix.SOCK.STREAM | posix.SOCK.NONBLOCK;
+    const protocol = posix.IPPROTO.TCP;
     const listener = try posix.socket(address.any.family, tpe, protocol);
     defer posix.close(listener);
 
     try posix.setsockopt(listener, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
     try posix.bind(listener, &address.any, address.getOsSockLen());
     try posix.listen(listener, 128);
-
-    std.debug.print("Server listening for incoming connections on address: '{}'", .{address});
-
-    // One of the polling slots (the first one) is reserved for our listening
-    // socket.
-    self.polls[0] = .{
-        .fd = listener,
-        .revents = 0,
-        .events = posix.POLL.IN,
-    };
-
     var read_timeout_list = &self.read_timeout_list;
+
+    std.debug.print("Server accepting connections on address: {}", .{address});
+
+    try self.loop.addListener(listener);
 
     while (true) {
         const next_timeout = self.enforceTimeout();
-        _ = try posix.poll(self.polls[0 .. self.connected + 1], next_timeout);
+        const ready_events = self.loop.wait(next_timeout);
+        for (ready_events) |ready| {
+            switch (ready.data.ptr) {
+                0 => self.accept(listener) catch |err| log.err("failed to accept: {}", .{err}),
+                else => |nptr| {
+                    const events = ready.events;
+                    const client: *Client = @ptrFromInt(nptr);
 
-        if (self.polls[0].revents != 0) {
-            // listening socket is ready
-            self.accept(listener) catch |err| log.err("failed to accept: {}", .{err});
-        }
+                    if (events & linux.EPOLL.IN == linux.EPOLL.IN) {
+                        // this socket is ready to be read
+                        while (true) {
+                            const msg = client.readMessage() catch {
+                                self.closeClient(client);
+                                break;
+                            } orelse break; // no more messages
 
-        var i: usize = 0;
-        while (i < self.connected) {
-            const revents = self.client_polls[i].revents;
-            if (revents == 0) {
-                // this socket isn't ready, move on to the next one
-                i += 1;
-                continue;
-            }
+                            client.read_timeout = std.time.milliTimestamp() + READ_TIMEOUT_MS;
+                            read_timeout_list.remove(client.read_timeout_node);
+                            read_timeout_list.append(client.read_timeout_node);
 
-            var client = self.clients[i];
-            if (revents & posix.POLL.IN == posix.POLL.IN) {
-                // this socket is ready to be read
-                while (true) {
-                    const msg = client.readMessage() catch {
-                        // we don't increment `i` when we remove the client
-                        // because removeClient does a swap and puts the last
-                        // client at position i
-                        self.removeClient(i);
-                        break;
-                    } orelse {
-                        // no more messages, but this client is still connected
-                        i += 1;
-                        break;
-                    };
-
-                    client.read_timeout = std.time.milliTimestamp() + READ_TIMEOUT_MS;
-                    read_timeout_list.remove(client.read_timeout_node);
-                    read_timeout_list.append(client.read_timeout_node);
-
-                    const written = client.writeMessage(msg) catch {
-                        self.removeClient(i);
-                        break;
-                    };
-                    if (written == false) {
-                        self.client_polls[i].events = posix.POLL.OUT;
-                        break;
+                            client.writeMessage(msg) catch {
+                                self.closeClient(client);
+                                break;
+                            };
+                        }
+                    } else if (events & linux.EPOLL.OUT == linux.EPOLL.OUT) {
+                        client.write() catch self.closeClient(client);
                     }
-                }
-            } else if (revents & posix.POLL.OUT == posix.POLL.OUT) {
-                const written = client.write() catch {
-                    self.removeClient(i);
-                    continue;
-                };
-                if (written) {
-                    self.client_polls[i].events = posix.POLL.IN;
-                }
+                },
             }
         }
     }
@@ -154,7 +112,6 @@ pub fn run(self: *Server, address: std.net.Address) !void {
 
 fn enforceTimeout(self: *Server) i32 {
     const now = std.time.milliTimestamp();
-
     var node = self.read_timeout_list.first;
     while (node) |n| {
         const client = n.data;
@@ -182,7 +139,7 @@ fn enforceTimeout(self: *Server) i32 {
 }
 
 fn accept(self: *Server, listener: posix.socket_t) !void {
-    const space = self.client_polls.len - self.connected;
+    const space = self.max - self.connected;
     for (0..space) |_| {
         var address: net.Address = undefined;
         var address_len: posix.socklen_t = @sizeOf(net.Address);
@@ -193,11 +150,12 @@ fn accept(self: *Server, listener: posix.socket_t) !void {
 
         const client = try self.client_pool.create();
         errdefer self.client_pool.destroy(client);
-        client.* = Client.init(self.allocator, socket, address) catch |err| {
+        client.* = Client.init(self.allocator, socket, address, &self.loop) catch |err| {
             posix.close(socket);
             log.err("failed to initialize client: {}", .{err});
             return;
         };
+        errdefer client.deinit(self.allocator);
 
         client.read_timeout = std.time.milliTimestamp() + READ_TIMEOUT_MS;
         client.read_timeout_node = try self.client_node_pool.create();
@@ -209,40 +167,19 @@ fn accept(self: *Server, listener: posix.socket_t) !void {
             .data = client,
         };
         self.read_timeout_list.append(client.read_timeout_node);
-
-        const connected = self.connected;
-        self.clients[connected] = client;
-        self.client_polls[connected] = .{
-            .fd = socket,
-            .revents = 0,
-            .events = posix.POLL.IN,
-        };
-        self.connected = connected + 1;
+        try self.loop.newClient(client);
+        self.connected += 1;
     } else {
-        self.polls[0].events = 0;
+        // we've run out of space, stop monitoring the listening socket
+        try self.loop.removeListener(listener);
     }
 }
 
-fn removeClient(self: *Server, at: usize) void {
-    var client = self.clients[at];
-    defer {
-        posix.close(client.socket);
-        self.client_node_pool.destroy(client.read_timeout_node);
-        client.deinit(self.allocator);
-        self.client_pool.destroy(client);
-    }
-
-    // Swap the client we're removing with the last one
-    // So that when we set connected -= 1, it'll effectively "remove"
-    // the client from our slices.
-    const last_index = self.connected - 1;
-    self.clients[at] = self.clients[last_index];
-    self.client_polls[at] = self.client_polls[last_index];
-    self.connected = last_index;
-
-    // Maybe the listener was disabled because we were full,
-    // but now we have a free slot.
-    self.polls[0].events = posix.POLL.IN;
-
+fn closeClient(self: *Server, client: *Client) void {
     self.read_timeout_list.remove(client.read_timeout_node);
+
+    posix.close(client.socket);
+    self.client_node_pool.destroy(client.read_timeout_node);
+    client.deinit(self.allocator);
+    self.client_pool.destroy(client);
 }

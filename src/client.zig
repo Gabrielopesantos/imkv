@@ -2,11 +2,17 @@ const std = @import("std");
 const posix = std.posix;
 const Allocator = std.mem.Allocator;
 const Reader = @import("Reader.zig");
+const Epoll = @import("Epoll.zig");
 
 pub const ClientList = std.DoublyLinkedList(*Client);
 pub const ClientNode = ClientList.Node;
 
 pub const Client = struct {
+    // This probably shouldn't be a pointer. Epoll is currently lightweight
+    // and is safe to copy. But, in Part 8, when we build an abstraction
+    // for Epoll and Kqueue, this will be necessary.
+    loop: *Epoll,
+
     socket: posix.socket_t,
     address: std.net.Address,
 
@@ -28,7 +34,7 @@ pub const Client = struct {
     // Node containing this client in the server's read_timeout_list
     read_timeout_node: *ClientNode,
 
-    pub fn init(allocator: Allocator, socket: posix.socket_t, address: std.net.Address) !Client {
+    pub fn init(allocator: Allocator, socket: posix.socket_t, address: std.net.Address, loop: *Epoll) !Client {
         const reader = try Reader.init(allocator, 4096);
         errdefer reader.deinit(allocator);
 
@@ -36,6 +42,7 @@ pub const Client = struct {
         errdefer allocator.free(write_buf);
 
         return .{
+            .loop = loop,
             .reader = reader,
             .socket = socket,
             .address = address,
@@ -58,7 +65,7 @@ pub const Client = struct {
         };
     }
 
-    pub fn writeMessage(self: *Client, msg: []const u8) !bool {
+    pub fn writeMessage(self: *Client, msg: []const u8) !void {
         if (self.to_write.len > 0) {
             // Depending on how you structure your code, this might not be possible
             // For example, in an HTTP server, the application might not control
@@ -87,12 +94,12 @@ pub const Client = struct {
 
     // Returns `false` if we didn't manage to write the whole mssage
     // Returns `true` if the message is fully written
-    pub fn write(self: *Client) !bool {
+    pub fn write(self: *Client) !void {
         var buf = self.to_write;
         defer self.to_write = buf;
         while (buf.len > 0) {
             const n = posix.write(self.socket, buf) catch |err| switch (err) {
-                error.WouldBlock => return false,
+                error.WouldBlock => return self.loop.writeMode(self),
                 else => return err,
             };
 
@@ -101,7 +108,7 @@ pub const Client = struct {
             }
             buf = buf[n..];
         } else {
-            return true;
+            return self.loop.readMode(self);
         }
     }
 };
