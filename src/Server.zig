@@ -70,40 +70,24 @@ pub fn run(self: *Server, address: std.net.Address) !void {
     try posix.listen(listener, 128);
     var read_timeout_list = &self.read_timeout_list;
 
-    std.debug.print("Server accepting connections on address: {}", .{address});
+    std.debug.print("Server accepting connections on address: {}\n", .{address});
 
     try self.loop.addListener(listener);
 
     while (true) {
         const next_timeout = self.enforceTimeout();
-        const ready_events = self.loop.wait(next_timeout);
-        for (ready_events) |ready| {
-            switch (ready.data.ptr) {
-                0 => self.accept(listener) catch |err| log.err("failed to accept: {}", .{err}),
-                else => |nptr| {
-                    const events = ready.events;
-                    const client: *Client = @ptrFromInt(nptr);
-
-                    if (events & linux.EPOLL.IN == linux.EPOLL.IN) {
-                        // this socket is ready to be read
-                        while (true) {
-                            const msg = client.readMessage() catch {
-                                self.closeClient(client);
-                                break;
-                            } orelse break; // no more messages
-
-                            client.read_timeout = std.time.milliTimestamp() + READ_TIMEOUT_MS;
-                            read_timeout_list.remove(client.read_timeout_node);
-                            read_timeout_list.append(client.read_timeout_node);
-
-                            client.writeMessage(msg) catch {
-                                self.closeClient(client);
-                                break;
-                            };
-                        }
-                    } else if (events & linux.EPOLL.OUT == linux.EPOLL.OUT) {
-                        client.write() catch self.closeClient(client);
-                    }
+        var iterator = self.loop.wait(next_timeout);
+        while (iterator.next()) |event| {
+            switch (event) {
+                .accept => self.accept(listener) catch |err| log.err("failed to accept connection: {}", .{err}),
+                .read => |client| {
+                    client.read_timeout = std.time.milliTimestamp() + READ_TIMEOUT_MS;
+                    read_timeout_list.remove(client.read_timeout_node);
+                    read_timeout_list.append(client.read_timeout_node);
+                    client.read() catch self.closeClient(client);
+                },
+                .write => |client| {
+                    client.write() catch self.closeClient(client);
                 },
             }
         }

@@ -5,6 +5,14 @@ const Allocator = std.mem.Allocator;
 
 const Server = @import("Server.zig");
 
+// TODO
+// Modifiable parameters to be added;
+// - Maximum number of connections;
+// - Address;
+// - Timeouts (read and write);
+//
+// Auto reload config??
+
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const allocator = gpa.allocator();

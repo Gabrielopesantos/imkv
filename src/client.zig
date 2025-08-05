@@ -1,8 +1,24 @@
 const std = @import("std");
 const posix = std.posix;
+const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
 const Reader = @import("Reader.zig");
 const Epoll = @import("Epoll.zig");
+const messagetypes = @import("message.zig");
+const MessageType = messagetypes.MessageType;
+const Message = messagetypes.Message;
+
+const Command = enum([]u8) {
+    PING,
+    PUT,
+    GET,
+};
+
+const ConfirmationCommand = enum {
+    PONG,
+    OK,
+    NOK,
+};
 
 pub const ClientList = std.DoublyLinkedList(*Client);
 pub const ClientNode = ClientList.Node;
@@ -58,6 +74,27 @@ pub const Client = struct {
         allocator.free(self.write_buf);
     }
 
+    pub fn read(self: *Client) !void {
+        const msgText = try self.readMessage() orelse return;
+
+        var response_msg_buf: [256]u8 = undefined;
+        const msg = Message.fromText(msgText) catch |err| {
+            std.log.info("failed to parse message: {}", .{err});
+            // If there was an issue in the parsing of the message, we reply right away
+            try self.writeMessage(try Message.createError("Invalid message format").toText(&response_msg_buf));
+            return;
+        };
+
+        // Otherwise we might want to queue for a response... Not the case atm
+        switch (msg) {
+            .ping => try self.writeMessage(try Message.createPong().toText(&response_msg_buf)),
+            .put => |payload| {
+                try self.writeMessage(try Message.createData(payload.value).toText(&response_msg_buf));
+            },
+            else => {},
+        }
+    }
+
     pub fn readMessage(self: *Client) !?[]const u8 {
         return self.reader.readMessage(self.socket) catch |err| switch (err) {
             error.WouldBlock => return null,
@@ -92,7 +129,7 @@ pub const Client = struct {
         return self.write();
     }
 
-    // Returns `false` if we didn't manage to write the whole mssage
+    // Returns `false` if we didn't manage to write the whole message
     // Returns `true` if the message is fully written
     pub fn write(self: *Client) !void {
         var buf = self.to_write;
@@ -109,6 +146,40 @@ pub const Client = struct {
             buf = buf[n..];
         } else {
             return self.loop.readMode(self);
+        }
+    }
+};
+
+// Just here for convinence
+pub const Event = union(enum) {
+    accept: void,
+    read: *Client,
+    write: *Client,
+};
+
+// Same reason ...
+pub const Iterator = struct {
+    index: usize,
+    ready_list: []linux.epoll_event,
+
+    pub fn next(self: *Iterator) ?Event {
+        const index = self.index;
+        const ready_list = self.ready_list;
+        if (index == ready_list.len) {
+            return null;
+        }
+
+        self.index = index + 1;
+        const ready = ready_list[index];
+        switch (ready.data.ptr) {
+            0 => return .{ .accept = {} },
+            else => |nptr| {
+                const client: *Client = @ptrFromInt(nptr);
+                if (ready.events & linux.EPOLL.IN == linux.EPOLL.IN) {
+                    return .{ .read = client };
+                }
+                return .{ .write = client };
+            },
         }
     }
 };

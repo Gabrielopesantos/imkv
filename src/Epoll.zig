@@ -5,6 +5,8 @@ const posix = std.posix;
 const linux = std.os.linux;
 const client_types = @import("client.zig");
 const Client = client_types.Client;
+const Event = client_types.Event;
+const Iterator = client_types.Iterator;
 
 efd: posix.fd_t,
 ready_list: [128]linux.epoll_event = undefined,
@@ -18,9 +20,14 @@ pub fn deinit(self: Epoll) void {
     posix.close(self.efd);
 }
 
-pub fn wait(self: *Epoll, timeout: i32) []linux.epoll_event {
-    const count = posix.epoll_wait(self.efd, &self.ready_list, timeout);
-    return self.ready_list[0..count];
+pub fn wait(self: *Epoll, timeout: i32) Iterator {
+    const ready_list = &self.ready_list;
+    const count = posix.epoll_wait(self.efd, ready_list, timeout);
+
+    return .{
+        .index = 0,
+        .ready_list = ready_list[0..count],
+    };
 }
 
 pub fn addListener(self: Epoll, listener: posix.socket_t) !void {
