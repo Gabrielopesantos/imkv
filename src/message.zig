@@ -1,5 +1,11 @@
 const std = @import("std");
 
+pub const FromTextError = error{
+    EmptyMessage,
+    MissingCommandDelimiter,
+    InvalidCommand,
+};
+
 // All possible message types that can be sent/received
 pub const MessageType = enum {
     // Client commands
@@ -72,30 +78,21 @@ pub const Message = union(MessageType) {
     data: []const u8,
 
     // Parse a message from text
-    pub fn fromText(msg: []const u8) !Message {
+    pub fn fromText(msg: []const u8) FromTextError!Message {
+        // NOTE: I don't know if we want to trim the message before parsing it.
         const trimmed = std.mem.trim(u8, msg, " \t\r\n");
-        if (trimmed.len == 0) return error.EmptyMessage;
+        if (trimmed.len == 0) return FromTextError.EmptyMessage;
 
-        // Find the delimiter to separate command from payload
-        var cmd_end: usize = 0;
-        while (cmd_end < trimmed.len and trimmed[cmd_end] != '\r' and trimmed[cmd_end] != '\n' and trimmed[cmd_end] != ' ') {
-            cmd_end += 1;
-        }
+        // Find required \r\n delimiter to separate command from payload
+        const delimiter_idx = std.mem.indexOf(u8, trimmed, "\r\n") orelse
+            return FromTextError.MissingCommandDelimiter;
 
-        const cmd_str = trimmed[0..cmd_end];
-        const msg_type = MessageType.fromString(cmd_str) orelse return error.InvalidCommand;
+        const cmd_str = trimmed[0..delimiter_idx];
+        const msg_type = MessageType.fromString(cmd_str) orelse
+            return FromTextError.InvalidCommand;
 
-        // Skip delimiter and get payload
-        var payload_start = cmd_end;
-        while (payload_start < trimmed.len and (trimmed[payload_start] == '\r' or trimmed[payload_start] == '\n' or trimmed[payload_start] == ' ')) {
-            payload_start += 1;
-        }
-
-        const empty: []const u8 = "";
-        const payload_str = if (payload_start < trimmed.len)
-            std.mem.trim(u8, trimmed[payload_start..], " \t\r\n")
-        else
-            empty;
+        // Get payload after \r\n delimiter
+        const payload_str = std.mem.trim(u8, trimmed[delimiter_idx + 2 ..], " \t");
 
         return switch (msg_type) {
             .ping => .{ .ping = {} },
@@ -115,15 +112,16 @@ pub const Message = union(MessageType) {
 
     // Convert message to text
     pub fn toText(self: Message, buf: []u8) ![]u8 {
+        const cmd_str = self.getType().toString();
+
         return switch (self) {
-            .ping => try std.fmt.bufPrint(buf, "PING", .{}),
-            .pong => try std.fmt.bufPrint(buf, "PONG", .{}),
-            .ok => |content| try std.fmt.bufPrint(buf, "OK\r\n{s}", .{content}),
-            .get => |key| try std.fmt.bufPrint(buf, "GET\r\n{s}", .{key}),
-            .delete => |key| try std.fmt.bufPrint(buf, "DELETE\r\n{s}", .{key}),
-            .error_msg => |msg| try std.fmt.bufPrint(buf, "ERROR\r\n{s}", .{msg}),
-            .data => |content| try std.fmt.bufPrint(buf, "DATA\r\n{s}", .{content}),
-            .put => |put_data| try std.fmt.bufPrint(buf, "PUT\r\n{s}", .{put_data.value}),
+            .ping, .pong => try std.fmt.bufPrint(buf, "{s}\r\n", .{cmd_str}),
+            .ok => |content| try std.fmt.bufPrint(buf, "{s}\r\n{s}", .{ cmd_str, content }),
+            .get => |key| try std.fmt.bufPrint(buf, "{s}\r\n{s}", .{ cmd_str, key }),
+            .delete => |key| try std.fmt.bufPrint(buf, "{s}\r\n{s}", .{ cmd_str, key }),
+            .error_msg => |msg| try std.fmt.bufPrint(buf, "{s}\r\n{s}", .{ cmd_str, msg }),
+            .data => |content| try std.fmt.bufPrint(buf, "{s}\r\n{s}", .{ cmd_str, content }),
+            .put => |put_data| try std.fmt.bufPrint(buf, "{s}\r\n{s}", .{ cmd_str, put_data.value }),
         };
     }
 

@@ -8,18 +8,6 @@ const messagetypes = @import("message.zig");
 const MessageType = messagetypes.MessageType;
 const Message = messagetypes.Message;
 
-const Command = enum([]u8) {
-    PING,
-    PUT,
-    GET,
-};
-
-const ConfirmationCommand = enum {
-    PONG,
-    OK,
-    NOK,
-};
-
 pub const ClientList = std.DoublyLinkedList(*Client);
 pub const ClientNode = ClientList.Node;
 
