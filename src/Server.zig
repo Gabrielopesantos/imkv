@@ -10,6 +10,9 @@ const client_types = @import("client.zig");
 const Client = client_types.Client;
 const ClientList = client_types.ClientList;
 const ClientNode = client_types.ClientNode;
+const message_types = @import("message.zig");
+const Message = message_types.Message;
+const CommandProcessor = @import("CommandProcessor.zig");
 
 const log = std.log.scoped(.server);
 
@@ -35,7 +38,10 @@ client_pool: std.heap.MemoryPool(Client),
 // for creating nodes for our read_timeout list
 client_node_pool: std.heap.MemoryPool(ClientList.Node),
 
-pub fn init(allocator: Allocator, max: usize) !Server {
+// Command processor for handling business logic
+command_processor: *CommandProcessor,
+
+pub fn init(allocator: Allocator, max: usize, command_processor: *CommandProcessor) !Server {
     const loop = try Epoll.init();
     errdefer loop.deinit();
 
@@ -50,6 +56,7 @@ pub fn init(allocator: Allocator, max: usize) !Server {
         .read_timeout_list = .{},
         .client_pool = std.heap.MemoryPool(Client).init(allocator),
         .client_node_pool = std.heap.MemoryPool(ClientNode).init(allocator),
+        .command_processor = command_processor,
     };
 }
 
@@ -84,7 +91,7 @@ pub fn run(self: *Server, address: std.net.Address) !void {
                     client.read_timeout = std.time.milliTimestamp() + READ_TIMEOUT_MS;
                     read_timeout_list.remove(client.read_timeout_node);
                     read_timeout_list.append(client.read_timeout_node);
-                    client.read() catch self.closeClient(client);
+                    self.handleClientRead(client) catch self.closeClient(client);
                 },
                 .write => |client| {
                     client.write() catch self.closeClient(client);
@@ -157,6 +164,13 @@ fn accept(self: *Server, listener: posix.socket_t) !void {
         // we've run out of space, stop monitoring the listening socket
         try self.loop.removeListener(listener);
     }
+}
+
+fn handleClientRead(self: *Server, client: *Client) !void {
+    const msg_text = try client.readMessage() orelse return;
+
+    // Queue the raw message text for processing by worker thread
+    try self.command_processor.queueCommand(client, msg_text);
 }
 
 fn closeClient(self: *Server, client: *Client) void {

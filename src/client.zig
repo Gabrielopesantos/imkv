@@ -63,24 +63,8 @@ pub const Client = struct {
     }
 
     pub fn read(self: *Client) !void {
-        const msgText = try self.readMessage() orelse return;
-
-        var response_msg_buf: [256]u8 = undefined;
-        const msg = Message.fromText(msgText) catch |err| {
-            std.log.info("failed to parse message: {}", .{err});
-            // If there was an issue in the parsing of the message, we reply right away
-            try self.writeMessage(try Message.createError("Invalid message format").toText(&response_msg_buf));
-            return;
-        };
-
-        // Otherwise we might want to queue for a response... Not the case atm
-        switch (msg) {
-            .ping => try self.writeMessage(try Message.createPong().toText(&response_msg_buf)),
-            .put => |payload| {
-                try self.writeMessage(try Message.createData(payload.value).toText(&response_msg_buf));
-            },
-            else => {},
-        }
+        // Just attempt to read a message, don't process it
+        _ = try self.readMessage() orelse return;
     }
 
     pub fn readMessage(self: *Client) !?[]const u8 {

@@ -139,8 +139,8 @@ pub const Message = union(MessageType) {
         return .{ .pong = {} };
     }
 
-    pub fn createOk() Message {
-        return .{ .ok = {} };
+    pub fn createOk(content: []const u8) Message {
+        return .{ .ok = content };
     }
 
     pub fn createGet(key: []const u8) Message {

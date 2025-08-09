@@ -42,10 +42,10 @@ def main() -> int:
             print("Message successfully sent")
 
         try:
-            response_msg = sock.recv(4096)
-            if response_msg:
-                msg_len = int.from_bytes(response_msg[:4], "little")
-                payload = response_msg[4:4+msg_len]
+            response_message = sock.recv(4096)
+            if response_message:
+                msg_len = int.from_bytes(response_message[:4], "little")
+                payload = response_message[4:4+msg_len]
                 decoded_payload = payload.decode("utf-8")
                 print(f"Received response: '{decoded_payload}'")
             else:
