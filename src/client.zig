@@ -1,15 +1,17 @@
 const std = @import("std");
 const posix = std.posix;
-const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
 const Reader = @import("Reader.zig");
 const Epoll = @import("Epoll.zig");
-const messagetypes = @import("message.zig");
-const MessageType = messagetypes.MessageType;
-const Message = messagetypes.Message;
+const ClientSession = @import("ClientSession.zig");
 
-pub const ClientList = std.DoublyLinkedList(*Client);
-pub const ClientNode = ClientList.Node;
+const log = std.log.scoped(.client);
+
+pub const ClientList = std.DoublyLinkedList;
+pub const ClientNode = struct {
+    node: std.DoublyLinkedList.Node = .{},
+    data: *Client,
+};
 
 pub const Client = struct {
     // This probably shouldn't be a pointer. Epoll is currently lightweight
@@ -17,8 +19,14 @@ pub const Client = struct {
     // for Epoll and Kqueue, this will be necessary.
     loop: *Epoll,
 
+    session: ClientSession,
+
     socket: posix.socket_t,
     address: std.net.Address,
+
+    // Whether the client has closed its write side of the connection
+    // and we should expect no more data.
+    read_closed: bool,
 
     // Used to read length-prefixed messages
     reader: Reader,
@@ -36,9 +44,9 @@ pub const Client = struct {
     read_timeout: i64,
 
     // Node containing this client in the server's read_timeout_list
-    read_timeout_node: *ClientNode,
+    read_timeout_node: ?*ClientNode = null,
 
-    pub fn init(allocator: Allocator, socket: posix.socket_t, address: std.net.Address, loop: *Epoll) !Client {
+    pub fn init(allocator: Allocator, socket: posix.socket_t, address: std.net.Address, loop: *Epoll, session: ClientSession) !Client {
         const reader = try Reader.init(allocator, 4096);
         errdefer reader.deinit(allocator);
 
@@ -47,13 +55,14 @@ pub const Client = struct {
 
         return .{
             .loop = loop,
+            .session = session,
+            .read_closed = false,
             .reader = reader,
             .socket = socket,
             .address = address,
             .to_write = &.{},
             .write_buf = write_buf,
             .read_timeout = 0, // let the server set this
-            .read_timeout_node = undefined, // hack/ugly, let the server set this when init returns
         };
     }
 
@@ -70,6 +79,10 @@ pub const Client = struct {
     pub fn readMessage(self: *Client) !?[]const u8 {
         return self.reader.readMessage(self.socket) catch |err| switch (err) {
             error.WouldBlock => return null,
+            error.Closed => {
+                self.read_closed = true;
+                return null;
+            },
             else => return err,
         };
     }
@@ -94,64 +107,38 @@ pub const Client = struct {
         const end = msg.len + 4;
         @memcpy(self.write_buf[4..end], msg);
 
-        // setup our to_write slice
+        // `loop.writeMode` issues an `epoll_ctl` syscall which acts as a full memory
+        // barrier, ensuring the epoll thread observes the updated `to_write` slice
+        // before any EPOLLOUT event fires. The lock-free handoff is safe on x86-64 and
+        // on any platform where syscalls imply sequential consistency.
         self.to_write = self.write_buf[0..end];
 
-        // immediately write what we can
-        return self.write();
+        // Switch to write mode so the server's event loop will call write() when ready
+        return self.loop.writeMode(self);
     }
 
-    // Returns `false` if we didn't manage to write the whole message
-    // Returns `true` if the message is fully written
+    // Returns a boolean indicating whether the write was successful.
     pub fn write(self: *Client) !void {
         var buf = self.to_write;
-        defer self.to_write = buf;
         while (buf.len > 0) {
             const n = posix.write(self.socket, buf) catch |err| switch (err) {
-                error.WouldBlock => return self.loop.writeMode(self),
+                error.WouldBlock => {
+                    // Save the remaining daata and switch to write mode
+                    self.to_write = buf;
+                    return self.loop.writeMode(self);
+                },
                 else => return err,
             };
 
             if (n == 0) {
                 return error.Closed;
             }
+
             buf = buf[n..];
         } else {
+            self.to_write = &.{};
+            if (self.read_closed) return error.Closed;
             return self.loop.readMode(self);
-        }
-    }
-};
-
-// Just here for convinence
-pub const Event = union(enum) {
-    accept: void,
-    read: *Client,
-    write: *Client,
-};
-
-// Same reason ...
-pub const Iterator = struct {
-    index: usize,
-    ready_list: []linux.epoll_event,
-
-    pub fn next(self: *Iterator) ?Event {
-        const index = self.index;
-        const ready_list = self.ready_list;
-        if (index == ready_list.len) {
-            return null;
-        }
-
-        self.index = index + 1;
-        const ready = ready_list[index];
-        switch (ready.data.ptr) {
-            0 => return .{ .accept = {} },
-            else => |nptr| {
-                const client: *Client = @ptrFromInt(nptr);
-                if (ready.events & linux.EPOLL.IN == linux.EPOLL.IN) {
-                    return .{ .read = client };
-                }
-                return .{ .write = client };
-            },
         }
     }
 };

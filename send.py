@@ -1,63 +1,135 @@
+#!/usr/bin/env python3
+"""CLI client for the huh server.
+
+Usage:
+  python send.py ping
+  python send.py get <key>
+  python send.py put <key> <value>
+  python send.py delete <key>
+"""
+
+import hashlib
 import socket
+import struct
 import sys
 
-def main() -> int:
-    # Check if stdin is connected to a terminal (interactive mode)
-    if sys.stdin.isatty():
-        print("Please provide input via pipe or redirection")
-        print("Example: echo 'PING' | python send.py")
+
+HOST = "127.0.0.1"
+PORT = 8282
+
+
+def send_msg(sock: socket.socket, text: str) -> None:
+    payload = text.encode()
+    sock.sendall(struct.pack("<I", len(payload)) + payload)
+
+
+def recv_msg(sock: socket.socket) -> str:
+    header = _recv_exact(sock, 4)
+    length = struct.unpack("<I", header)[0]
+    return _recv_exact(sock, length).decode()
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("Server closed connection unexpectedly")
+        buf += chunk
+    return buf
+
+
+def _leading_zero_bits(digest: bytes) -> int:
+    leading = 0
+    for byte in digest:
+        if byte == 0:
+            leading += 8
+        else:
+            leading += 8 - byte.bit_length()  # clz for a non-zero u8
+            break
+    return leading
+
+
+def solve_pow(nonce: str, difficulty: int) -> str:
+    counter = 0
+    while True:
+        digest = hashlib.sha256(f"{nonce}:{counter}".encode()).digest()
+        if _leading_zero_bits(digest) >= difficulty:
+            return str(counter)
+        counter += 1
+
+
+def handshake(sock: socket.socket) -> None:
+    send_msg(sock, "CONNECT\r\n")
+    challenge = recv_msg(sock)
+    if not challenge.startswith("CHALLENGE\r\n"):
+        raise RuntimeError(f"Expected CHALLENGE, got: {challenge!r}")
+
+    payload = challenge[len("CHALLENGE\r\n"):]
+    difficulty_str, nonce = payload.split(" ", 1)
+    difficulty = int(difficulty_str)
+
+    counter = solve_pow(nonce, difficulty)
+    send_msg(sock, f"POW\r\n{counter}")
+
+    ok = recv_msg(sock)
+    if not ok.startswith("OK"):
+        raise RuntimeError(f"Expected OK after POW, got: {ok!r}")
+
+
+def run(command: str, args: list[str]) -> int:
+    commands = {
+        "ping":   (0, 0, lambda _: "PING\r\n"),
+        "get":    (1, 1, lambda a: f"GET\r\n{a[0]}"),
+        "delete": (1, 1, lambda a: f"DELETE\r\n{a[0]}"),
+        "put":    (2, 2, lambda a: f"PUT\r\n{a[0]} {a[1]}"),
+    }
+
+    if command not in commands:
+        print(f"Unknown command: {command!r}", file=sys.stderr)
+        print(f"Available commands: {', '.join(commands)}", file=sys.stderr)
         return 1
 
-    # read stdin
-    stdin = "".join(sys.stdin.readlines())
-    if not stdin:
-        print("Nothing to send...")
-        return 0
+    min_args, max_args, build_msg = commands[command]
+    if not (min_args <= len(args) <= max_args):
+        expected = f"{min_args}" if min_args == max_args else f"{min_args}-{max_args}"
+        print(f"'{command}' expects {expected} argument(s), got {len(args)}", file=sys.stderr)
+        return 1
 
-    # prepend message size in bytes
-    # in the format of a 4-byte unsigned integer in little-endian order
-    size_bytes = len(stdin).to_bytes(4, 'little')
-    msg = size_bytes + stdin.encode('utf-8')
-
-    print(f"Sending message: {msg}")
-
-    # connect to server
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.connect(('127.0.0.1', 8282))
-    except Exception as e:
-        if isinstance(e, ConnectionAbortedError):
-            print(f"Server refused connection, most likely not running: {e}")
-        else:
-            print(f"Unexpected error while connecting to server: {e}")
+        with socket.create_connection((HOST, PORT)) as sock:
+            handshake(sock)
+            send_msg(sock, build_msg(args))
+            response = recv_msg(sock)
+    except ConnectionRefusedError:
+        print(f"Connection refused — is the server running on {HOST}:{PORT}?", file=sys.stderr)
         return 1
-    else:
-        try:
-            # send the message
-            sock.sendall(msg)
-        except Exception as e:
-            print(f"Error sending message: {e}")
-            return 1
-        else:
-            print("Message successfully sent")
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
 
-        try:
-            response_message = sock.recv(4096)
-            if response_message:
-                msg_len = int.from_bytes(response_message[:4], "little")
-                payload = response_message[4:4+msg_len]
-                decoded_payload = payload.decode("utf-8")
-                print(f"Received response: '{decoded_payload}'")
-            else:
-                print("No response received from server.")
-        except Exception as e:
-            print(f"Error receiving response: {e}")
-            return 1
-        finally:
-            sock.close()
+    # Strip the command prefix and print just the payload
+    if "\r\n" in response:
+        cmd_part, _, payload = response.partition("\r\n")
+        if payload:
+            print(payload)
+        else:
+            print(cmd_part)
+    else:
+        print(response)
 
     return 0
 
 
-if __name__  == "__main__":
+def main() -> int:
+    if len(sys.argv) < 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 1
+
+    command = sys.argv[1].lower()
+    args = sys.argv[2:]
+    return run(command, args)
+
+
+if __name__ == "__main__":
     sys.exit(main())

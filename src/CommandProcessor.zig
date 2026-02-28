@@ -1,14 +1,21 @@
 const CommandProcessor = @This();
 
 const std = @import("std");
+const hash = std.crypto.hash;
 const Allocator = std.mem.Allocator;
 const Thread = std.Thread;
 const client_types = @import("client.zig");
 const Client = client_types.Client;
 const message_types = @import("message.zig");
-const Message = message_types.Message;
+const Request = message_types.Request;
+const Response = message_types.Response;
+const Store = @import("Store.zig");
 
 const log = std.log.scoped(.command_processor);
+
+const digest_len = hash.sha2.Sha256.digest_length;
+// TODO: Make pow_difficulty configurable via config file or environment variable.
+pub const pow_difficulty: u8 = 20;
 
 // Command event for thread-safe processing
 pub const CommandEvent = struct {
@@ -17,24 +24,35 @@ pub const CommandEvent = struct {
 };
 
 allocator: Allocator,
-command_queue: std.fifo.LinearFifo(CommandEvent, .Dynamic),
+command_queue: std.ArrayList(CommandEvent),
+command_queue_head: usize,
 queue_mutex: Thread.Mutex,
+work_available: Thread.Condition,
+processing_done: Thread.Condition,
+currently_processing: ?*Client,
 should_stop: std.atomic.Value(bool),
 worker_thread: ?Thread,
+store: Store,
 
 pub fn init(allocator: Allocator) CommandProcessor {
     return .{
         .allocator = allocator,
-        .command_queue = std.fifo.LinearFifo(CommandEvent, .Dynamic).init(allocator),
-        .queue_mutex = Thread.Mutex{},
+        .command_queue = .{},
+        .command_queue_head = 0,
+        .queue_mutex = .{},
+        .work_available = .{},
+        .processing_done = .{},
+        .currently_processing = null,
         .should_stop = std.atomic.Value(bool).init(false),
         .worker_thread = null,
+        .store = Store.init(allocator),
     };
 }
 
 pub fn deinit(self: *CommandProcessor) void {
     self.stop();
-    self.command_queue.deinit();
+    self.command_queue.deinit(self.allocator);
+    self.store.deinit();
 }
 
 pub fn start(self: *CommandProcessor) !void {
@@ -43,78 +61,218 @@ pub fn start(self: *CommandProcessor) !void {
 
 pub fn stop(self: *CommandProcessor) void {
     self.should_stop.store(true, .monotonic);
+    // Signal under mutex to avoid a race where the worker checks the queue,
+    // finds it empty, and then we signal before it calls wait.
+    self.queue_mutex.lock();
+    self.work_available.signal();
+    self.queue_mutex.unlock();
     if (self.worker_thread) |thread| {
         thread.join();
         self.worker_thread = null;
     }
 }
 
-pub fn queueCommand(self: *CommandProcessor, client: *Client, message_text: []const u8) !void {
+pub fn queueDelimitedMessage(self: *CommandProcessor, client: *Client, message_text: []const u8) !void {
+    const owned = try self.allocator.dupe(u8, message_text);
+    errdefer self.allocator.free(owned);
+
     self.queue_mutex.lock();
     defer self.queue_mutex.unlock();
 
-    try self.command_queue.writeItem(.{ .client = client, .message_text = message_text });
+    log.debug("Queueing '{s}' to process", .{owned});
+    try self.command_queue.append(self.allocator, .{ .client = client, .message_text = owned });
+    self.work_available.signal();
+}
+
+/// Cancel all pending and in-flight commands for `client`.
+/// Blocks until any currently executing command for `client` completes.
+/// Must be called before freeing the client to prevent use-after-free.
+pub fn cancelClientCommands(self: *CommandProcessor, client: *Client) void {
+    self.queue_mutex.lock();
+    defer self.queue_mutex.unlock();
+
+    // Drain pending queue entries for this client.
+    var write_idx = self.command_queue_head;
+    var read_idx = self.command_queue_head;
+    while (read_idx < self.command_queue.items.len) : (read_idx += 1) {
+        const ev = self.command_queue.items[read_idx];
+        if (ev.client == client) {
+            self.allocator.free(ev.message_text);
+        } else {
+            self.command_queue.items[write_idx] = ev;
+            write_idx += 1;
+        }
+    }
+    self.command_queue.shrinkRetainingCapacity(write_idx);
+
+    // Wait for any in-flight processCommand for this client to finish.
+    while (self.currently_processing == client) {
+        self.processing_done.wait(&self.queue_mutex);
+    }
 }
 
 fn workerThreadFn(self: *CommandProcessor) void {
     log.info("Command processor thread started", .{});
 
+    self.queue_mutex.lock();
+    defer self.queue_mutex.unlock();
+
     while (!self.should_stop.load(.monotonic)) {
-        // Process available commands
-        while (true) {
-            self.queue_mutex.lock();
-            const cmd_event = self.command_queue.readItem();
-            self.queue_mutex.unlock();
-
-            const event = cmd_event orelse break;
-
-            self.processCommand(event.client, event.message_text) catch |err| {
-                log.err("Failed to process command: {}", .{err});
-            };
+        if (self.command_queue_head >= self.command_queue.items.len) {
+            self.work_available.wait(&self.queue_mutex);
+            continue;
         }
 
-        // Sleep briefly to avoid busy waiting
-        std.time.sleep(1 * std.time.ns_per_ms);
+        const event = self.command_queue.items[self.command_queue_head];
+        self.command_queue_head += 1;
+
+        // CommandEvent must remain trivially copyable (no destructor, no arena
+        // ownership) for this in-place compaction to be correct.
+        if (self.command_queue_head * 2 >= self.command_queue.items.len) {
+            const remaining = self.command_queue.items[self.command_queue_head..];
+            std.mem.copyForwards(CommandEvent, self.command_queue.items[0..remaining.len], remaining);
+            self.command_queue.shrinkRetainingCapacity(remaining.len);
+            self.command_queue_head = 0;
+        }
+
+        self.currently_processing = event.client;
+        self.queue_mutex.unlock();
+
+        self.processCommand(event.client, event.message_text) catch |err| {
+            log.err("Failed to process command: {}", .{err});
+        };
+        self.allocator.free(event.message_text);
+
+        self.queue_mutex.lock();
+        self.currently_processing = null;
+        self.processing_done.broadcast();
     }
 
     log.info("Command processor thread stopped", .{});
 }
 
-fn processCommand(_: *CommandProcessor, client: *Client, message_text: []const u8) !void {
-    var response_msg_buf: [256]u8 = undefined;
-
-    // Parse the message text first
-    const message = Message.fromText(message_text) catch |err| {
+// processCommand parses and executes a command from a client and sends a response
+fn processCommand(self: *CommandProcessor, client: *Client, message_text: []const u8) !void {
+    const request = Request.fromText(message_text) catch |err| {
         log.info("Failed to parse message: {}", .{err});
-        // Send error response for parse failures
-        const response = try Message.createError("Invalid message format").toText(&response_msg_buf);
-        try client.writeMessage(response);
+        const err_response = try Response.createError("Invalid message format").toText(self.allocator);
+        defer self.allocator.free(err_response);
+        client.writeMessage(err_response) catch |werr| switch (werr) {
+            error.PendingMessage => return error.PendingMessage,
+            error.MessageTooLarge => {},
+            else => return werr,
+        };
         return;
     };
 
-    // Process the parsed command
-    switch (message) {
-        .ping => {
-            const response = try Message.createPong().toText(&response_msg_buf);
-            try client.writeMessage(response);
+    const response = try self.dispatchCommand(client, request);
+    defer self.allocator.free(response);
+    client.writeMessage(response) catch |err| switch (err) {
+        error.PendingMessage => return err,
+        error.MessageTooLarge => {
+            const fallback = Response.createError("internal error").toText(self.allocator) catch return;
+            defer self.allocator.free(fallback);
+            client.writeMessage(fallback) catch {};
         },
-        .put => |payload| {
-            const response = try Message.createData(payload.value).toText(&response_msg_buf);
-            try client.writeMessage(response);
+        else => return err,
+    };
+}
+
+fn dispatchCommand(self: *CommandProcessor, client: *Client, request: Request) ![]u8 {
+    switch (client.session.state) {
+        .Connected => switch (request) {
+            .connect => {
+                client.session.generateNonce();
+                client.session.state = .WaitingForPoW;
+                return Response.createChallenge(pow_difficulty, &client.session.nonce).toText(self.allocator);
+            },
+            else => return Response.createError("expected CONNECT").toText(self.allocator),
         },
-        .get => |key| {
-            // For now, just echo the key back
-            const response = try Message.createData(key).toText(&response_msg_buf);
-            try client.writeMessage(response);
+        .WaitingForPoW => switch (request) {
+            .pow => |counter_str| {
+                if (verifyPoW(&client.session.nonce, counter_str, pow_difficulty)) {
+                    client.session.state = .Ready;
+                    return Response.createOk(null).toText(self.allocator);
+                } else {
+                    return Response.createError("invalid proof of work").toText(self.allocator);
+                }
+            },
+            else => return Response.createError("expected POW").toText(self.allocator),
         },
-        .delete => |key| {
-            // For now, just acknowledge
-            const response = try Message.createOk(key).toText(&response_msg_buf);
-            try client.writeMessage(response);
-        },
-        else => {
-            const response = try Message.createError("Command not implemented").toText(&response_msg_buf);
-            try client.writeMessage(response);
+        .Ready => switch (request) {
+            .ping => return Response.createPong().toText(self.allocator),
+            .put => |kv| {
+                // "DATA\r\n" (6) + value + 4-byte header must fit in write_buf (4096)
+                if (kv.value.len > 4086) {
+                    return Response.createError("value too large").toText(self.allocator);
+                }
+                try self.store.put(kv.key, kv.value);
+                return Response.createOk(null).toText(self.allocator);
+            },
+            .get => |key| {
+                if (try self.store.get(self.allocator, key)) |value| {
+                    defer self.allocator.free(value);
+                    return Response.createData(value).toText(self.allocator);
+                } else {
+                    return Response.createError("not found").toText(self.allocator);
+                }
+            },
+            .delete => |key| {
+                self.store.delete(key);
+                return Response.createOk(null).toText(self.allocator);
+            },
+            else => return Response.createError("unknown command").toText(self.allocator),
         },
     }
+}
+
+fn verifyPoW(nonce: *const [32]u8, counter_str: []const u8, difficulty: u8) bool {
+    var hasher = hash.sha2.Sha256.init(.{});
+    hasher.update(nonce);
+    hasher.update(":");
+    hasher.update(counter_str);
+    var digest: [digest_len]u8 = undefined;
+    hasher.final(&digest);
+    return checkLeadingZeroBits(digest, difficulty);
+}
+
+fn checkLeadingZeroBits(digest: [32]u8, bits: u8) bool {
+    var counted: u32 = 0;
+    for (digest) |byte| {
+        counted += @clz(byte);
+        if (byte != 0) break;
+    }
+    return counted >= bits;
+}
+
+test "checkLeadingZeroBits all-zero passes 32" {
+    const digest = [_]u8{0} ** 32;
+    try std.testing.expect(checkLeadingZeroBits(digest, 32));
+}
+
+test "checkLeadingZeroBits 0xFF fails 1" {
+    var digest = [_]u8{0} ** 32;
+    digest[0] = 0xFF;
+    try std.testing.expect(!checkLeadingZeroBits(digest, 1));
+}
+
+test "checkLeadingZeroBits 0x0F has 4 leading zero bits" {
+    var digest = [_]u8{0} ** 32;
+    digest[0] = 0x0F;
+    try std.testing.expect(checkLeadingZeroBits(digest, 4));
+    try std.testing.expect(!checkLeadingZeroBits(digest, 5));
+}
+
+test "checkLeadingZeroBits 0x00 0x0F has 12 leading zero bits" {
+    var digest = [_]u8{0} ** 32;
+    digest[0] = 0x00;
+    digest[1] = 0x0F;
+    try std.testing.expect(checkLeadingZeroBits(digest, 12));
+    try std.testing.expect(!checkLeadingZeroBits(digest, 13));
+}
+
+test "verifyPoW difficulty 0 always passes" {
+    const nonce = [_]u8{'a'} ** 32;
+    try std.testing.expect(verifyPoW(&nonce, "0", 0));
+    try std.testing.expect(verifyPoW(&nonce, "999", 0));
 }

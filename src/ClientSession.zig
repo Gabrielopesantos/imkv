@@ -1,0 +1,26 @@
+const Self = @This();
+
+const std = @import("std");
+
+pub const ClientState = enum {
+    Connected, // Just connected, waiting for CONNECT
+    WaitingForPoW, // PoW challenge sent, waiting for solution
+    Ready, // Session established, can send some actions
+};
+
+state: ClientState,
+nonce: [32]u8 = undefined, // 32-byte buffer storing hex encoding of 16 random bytes
+
+pub fn init() Self {
+    return .{ .state = .Connected };
+}
+
+pub fn generateNonce(self: *Self) void {
+    var raw: [16]u8 = undefined;
+    std.crypto.random.bytes(&raw);
+    const hex = "0123456789abcdef";
+    for (raw, 0..) |byte, i| {
+        self.nonce[i * 2] = hex[byte >> 4];
+        self.nonce[i * 2 + 1] = hex[byte & 0xf];
+    }
+}

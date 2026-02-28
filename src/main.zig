@@ -7,12 +7,11 @@ const Server = @import("Server.zig");
 const CommandProcessor = @import("CommandProcessor.zig");
 
 // TODO
-// Modifiable parameters to be added;
+// Configurable parameters to be added;
 // - Maximum number of connections;
-// - Address;
 // - Timeouts (read and write);
-//
-// Auto reload config??
+// - Address and port;
+// - PoW difficulty;
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

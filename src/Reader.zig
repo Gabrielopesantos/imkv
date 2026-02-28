@@ -4,6 +4,15 @@ const std = @import("std");
 const posix = std.posix;
 const Allocator = std.mem.Allocator;
 
+const log = std.log.scoped(.reader);
+
+const header_len: usize = 4; // 4-byte little-endian u32 length prefix
+
+/// Maximum allowed message payload length. 4080 payload + 4 header = 4084 bytes,
+/// which fits comfortably in the 4096-byte read/write buffers. GET responses for
+/// a max-size value ("DATA\r\n" 6 + 4080 payload + 4 header = 4090) also fit.
+pub const max_message_size: u32 = 4080;
+
 // This is what we'll read into and where we'll look for a complete message
 buf: []u8,
 
@@ -27,6 +36,11 @@ pub fn deinit(self: *const Reader, allocator: Allocator) void {
     allocator.free(self.buf);
 }
 
+/// In non-blocking mode `posix.read` returns WouldBlock after at most one call,
+/// so this loop issues at most one syscall per invocation. The loop exists to
+/// extract multiple already-buffered complete messages without an extra syscall:
+/// after a successful read, `bufferedMessage` is called again before yielding
+/// control back to epoll.
 pub fn readMessage(self: *Reader, socket: posix.socket_t) ![]u8 {
     var buf = self.buf;
 
@@ -36,6 +50,7 @@ pub fn readMessage(self: *Reader, socket: posix.socket_t) ![]u8 {
         }
         const pos = self.pos;
         const n = try posix.read(socket, buf[pos..]);
+        log.debug("Read {} bytes into the buffer, contents {any}", .{ n, buf[pos .. pos + n] });
         if (n == 0) {
             return error.Closed;
         }
@@ -50,15 +65,16 @@ fn bufferedMessage(self: *Reader) !?[]u8 {
 
     std.debug.assert(pos >= start);
     const unprocessed = buf[start..pos];
-    if (unprocessed.len < 4) {
-        self.ensureSpace(4 - unprocessed.len) catch unreachable;
+    if (unprocessed.len < header_len) {
+        try self.ensureSpace(header_len - unprocessed.len);
         return null;
     }
 
-    const message_len = std.mem.readInt(u32, unprocessed[0..4], .little);
+    const message_len = std.mem.readInt(u32, unprocessed[0..header_len], .little);
+    if (message_len > max_message_size) return error.MessageTooLarge;
 
     // the length of our message + the length of our prefix
-    const total_len = message_len + 4;
+    const total_len = message_len + header_len;
 
     if (unprocessed.len < total_len) {
         try self.ensureSpace(total_len);
@@ -66,12 +82,13 @@ fn bufferedMessage(self: *Reader) !?[]u8 {
     }
 
     self.start += total_len;
-    return unprocessed[4..total_len];
+    return unprocessed[header_len..total_len];
 }
 
 fn ensureSpace(self: *Reader, space: usize) error{BufferTooSmall}!void {
     const buf = self.buf;
     if (buf.len < space) {
+        log.debug("buf.len {} | space {}", .{ buf.len, space });
         return error.BufferTooSmall;
     }
 
