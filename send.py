@@ -2,10 +2,10 @@
 """CLI client for the huh server.
 
 Usage:
-  python send.py ping
-  python send.py get <key>
-  python send.py put <key> <value>
-  python send.py delete <key>
+  python send.py [--verbose] ping
+  python send.py [--verbose] get <key>
+  python send.py [--verbose] put <key> <value>
+  python send.py [--verbose] delete <key>
 """
 
 import hashlib
@@ -18,15 +18,20 @@ HOST = "127.0.0.1"
 PORT = 8282
 
 
-def send_msg(sock: socket.socket, text: str) -> None:
+def send_msg(sock: socket.socket, text: str, verbose: bool = False) -> None:
+    if verbose:
+        print(f">>> {text!r}")
     payload = text.encode()
     sock.sendall(struct.pack("<I", len(payload)) + payload)
 
 
-def recv_msg(sock: socket.socket) -> str:
+def recv_msg(sock: socket.socket, verbose: bool = False) -> str:
     header = _recv_exact(sock, 4)
     length = struct.unpack("<I", header)[0]
-    return _recv_exact(sock, length).decode()
+    text = _recv_exact(sock, length).decode()
+    if verbose:
+        print(f"<<< {text!r}")
+    return text
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -59,9 +64,9 @@ def solve_pow(nonce: str, difficulty: int) -> str:
         counter += 1
 
 
-def handshake(sock: socket.socket) -> None:
-    send_msg(sock, "CONNECT\r\n")
-    challenge = recv_msg(sock)
+def handshake(sock: socket.socket, verbose: bool = False) -> None:
+    send_msg(sock, "CONNECT\r\n", verbose)
+    challenge = recv_msg(sock, verbose)
     if not challenge.startswith("CHALLENGE\r\n"):
         raise RuntimeError(f"Expected CHALLENGE, got: {challenge!r}")
 
@@ -70,14 +75,14 @@ def handshake(sock: socket.socket) -> None:
     difficulty = int(difficulty_str)
 
     counter = solve_pow(nonce, difficulty)
-    send_msg(sock, f"POW\r\n{counter}")
+    send_msg(sock, f"POW\r\n{counter}", verbose)
 
-    ok = recv_msg(sock)
+    ok = recv_msg(sock, verbose)
     if not ok.startswith("OK"):
         raise RuntimeError(f"Expected OK after POW, got: {ok!r}")
 
 
-def run(command: str, args: list[str]) -> int:
+def run(command: str, args: list[str], verbose: bool = False) -> int:
     commands = {
         "ping":   (0, 0, lambda _: "PING\r\n"),
         "get":    (1, 1, lambda a: f"GET\r\n{a[0]}"),
@@ -98,9 +103,9 @@ def run(command: str, args: list[str]) -> int:
 
     try:
         with socket.create_connection((HOST, PORT)) as sock:
-            handshake(sock)
-            send_msg(sock, build_msg(args))
-            response = recv_msg(sock)
+            handshake(sock, verbose)
+            send_msg(sock, build_msg(args), verbose)
+            response = recv_msg(sock, verbose)
     except ConnectionRefusedError:
         print(f"Connection refused — is the server running on {HOST}:{PORT}?", file=sys.stderr)
         return 1
@@ -122,13 +127,18 @@ def run(command: str, args: list[str]) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) < 2:
+    argv = sys.argv[1:]
+    verbose = "--verbose" in argv
+    if verbose:
+        argv = [a for a in argv if a != "--verbose"]
+
+    if not argv:
         print(__doc__.strip(), file=sys.stderr)
         return 1
 
-    command = sys.argv[1].lower()
-    args = sys.argv[2:]
-    return run(command, args)
+    command = argv[0].lower()
+    args = argv[1:]
+    return run(command, args, verbose)
 
 
 if __name__ == "__main__":
