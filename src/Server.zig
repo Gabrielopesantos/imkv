@@ -70,7 +70,7 @@ pub fn run(self: *Server, address: std.net.Address) !void {
     try posix.listen(listener, 128);
     var read_timeout_list = &self.read_timeout_list;
 
-    std.debug.print("Server accepting connections on address: {f}\n", .{address});
+    log.info("Server accepting connections on address: {f}\n", .{address});
 
     try self.loop.addListener(listener);
 

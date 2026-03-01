@@ -79,7 +79,7 @@ pub fn enqueueMessage(self: *CommandProcessor, client: *Client, message_text: []
     self.queue_mutex.lock();
     defer self.queue_mutex.unlock();
 
-    log.debug("Queueing '{s}' to process", .{owned});
+    log.debug("Enqueueing message: '{s}'", .{owned});
     try self.command_queue.append(self.allocator, .{ .client = client, .message_text = owned });
     self.work_available.signal();
 }
@@ -112,7 +112,7 @@ pub fn cancelClientCommands(self: *CommandProcessor, client: *Client) void {
 }
 
 fn workerThreadFn(self: *CommandProcessor) void {
-    log.info("Command processor thread started", .{});
+    log.debug("Command processor thread started", .{});
 
     self.queue_mutex.lock();
     defer self.queue_mutex.unlock();
@@ -148,13 +148,13 @@ fn workerThreadFn(self: *CommandProcessor) void {
         self.processing_done.broadcast();
     }
 
-    log.info("Command processor thread stopped", .{});
+    log.debug("Command processor thread stopped", .{});
 }
 
 // processCommand parses and executes a command from a client and sends a response
 fn processCommand(self: *CommandProcessor, client: *Client, message_text: []const u8) !void {
     const request = Request.fromText(message_text) catch |err| {
-        log.info("Failed to parse message: {}", .{err});
+        log.err("Failed to parse message: {}", .{err});
         const err_response = try Response.createError("Invalid message format").toText(self.allocator);
         defer self.allocator.free(err_response);
         client.writeMessage(err_response) catch |werr| switch (werr) {

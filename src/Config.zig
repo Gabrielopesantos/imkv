@@ -4,6 +4,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const argsParser = @import("args");
 
+const log = std.log.scoped(.config);
+
 address: std.net.Address,
 max_concurrent_clients: u32,
 read_timeout_ms: u32,
@@ -29,7 +31,7 @@ pub fn parse(allocator: Allocator) Config {
     const flags = opts.options;
     const host = flags.host orelse "127.0.0.1";
     const address = std.net.Address.parseIp(host, flags.port) catch |err| {
-        std.debug.print("Invalid --host/--port: {}\n", .{err});
+        log.err("Invalid --host/--port: {}\n", .{err});
         std.process.exit(1);
     };
 

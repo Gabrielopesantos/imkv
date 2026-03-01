@@ -50,7 +50,8 @@ pub fn readMessage(self: *Reader, socket: posix.socket_t) ![]u8 {
         }
         const pos = self.pos;
         const n = try posix.read(socket, buf[pos..]);
-        log.debug("Read {} bytes into the buffer, contents {any}", .{ n, buf[pos .. pos + n] });
+        // NOTE: Why is there an empty read after a command?
+        log.debug("Received {d} bytes: {any}", .{ n, buf[pos .. pos + n] });
         if (n == 0) {
             return error.Closed;
         }
@@ -88,7 +89,6 @@ fn bufferedMessage(self: *Reader) !?[]u8 {
 fn ensureSpace(self: *Reader, space: usize) error{BufferTooSmall}!void {
     const buf = self.buf;
     if (buf.len < space) {
-        log.debug("buf.len {} | space {}", .{ buf.len, space });
         return error.BufferTooSmall;
     }
 
