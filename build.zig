@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
     });
 
     const exe = b.addExecutable(.{
-        .name = "huh",
+        .name = "imkv",
         .root_module = exe_mod,
     });
 

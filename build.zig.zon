@@ -1,7 +1,7 @@
 .{
-    .name = .huh,
+    .name = .imkv,
     .version = "0.0.0",
-    .fingerprint = 0xa8a42753abf0befa, // Changing this has security and trust implications.
+    .fingerprint = 0xa8a42753abf0befa,
     .minimum_zig_version = "0.14.1",
     .dependencies = .{
         .args = .{

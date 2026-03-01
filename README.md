@@ -1,4 +1,4 @@
-# huh
+# imkv
 
 A simple in-memory TCP key-value server written in Zig, using Linux epoll for
 non-blocking I/O. Messages are framed with a 4-byte little-endian length header.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI client for the huh server.
+"""CLI client for the imkv server.
 
 Usage:
   python send.py [--verbose] ping
@@ -12,7 +12,6 @@ import hashlib
 import socket
 import struct
 import sys
-
 
 HOST = "127.0.0.1"
 PORT = 8282
@@ -70,7 +69,7 @@ def handshake(sock: socket.socket, verbose: bool = False) -> None:
     if not challenge.startswith("CHALLENGE\r\n"):
         raise RuntimeError(f"Expected CHALLENGE, got: {challenge!r}")
 
-    payload = challenge[len("CHALLENGE\r\n"):]
+    payload = challenge[len("CHALLENGE\r\n") :]
     difficulty_str, nonce = payload.split(" ", 1)
     difficulty = int(difficulty_str)
 
@@ -84,10 +83,10 @@ def handshake(sock: socket.socket, verbose: bool = False) -> None:
 
 def run(command: str, args: list[str], verbose: bool = False) -> int:
     commands = {
-        "ping":   (0, 0, lambda _: "PING\r\n"),
-        "get":    (1, 1, lambda a: f"GET\r\n{a[0]}"),
+        "ping": (0, 0, lambda _: "PING\r\n"),
+        "get": (1, 1, lambda a: f"GET\r\n{a[0]}"),
         "delete": (1, 1, lambda a: f"DELETE\r\n{a[0]}"),
-        "put":    (2, 2, lambda a: f"PUT\r\n{a[0]} {a[1]}"),
+        "put": (2, 2, lambda a: f"PUT\r\n{a[0]} {a[1]}"),
     }
 
     if command not in commands:
@@ -98,7 +97,10 @@ def run(command: str, args: list[str], verbose: bool = False) -> int:
     min_args, max_args, build_msg = commands[command]
     if not (min_args <= len(args) <= max_args):
         expected = f"{min_args}" if min_args == max_args else f"{min_args}-{max_args}"
-        print(f"'{command}' expects {expected} argument(s), got {len(args)}", file=sys.stderr)
+        print(
+            f"'{command}' expects {expected} argument(s), got {len(args)}",
+            file=sys.stderr,
+        )
         return 1
 
     try:
@@ -107,7 +109,10 @@ def run(command: str, args: list[str], verbose: bool = False) -> int:
             send_msg(sock, build_msg(args), verbose)
             response = recv_msg(sock, verbose)
     except ConnectionRefusedError:
-        print(f"Connection refused — is the server running on {HOST}:{PORT}?", file=sys.stderr)
+        print(
+            f"Connection refused - is the server running on {HOST}:{PORT}?",
+            file=sys.stderr,
+        )
         return 1
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
