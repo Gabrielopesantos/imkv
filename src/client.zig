@@ -117,7 +117,6 @@ pub const Client = struct {
         return self.loop.writeMode(self);
     }
 
-    // Returns a boolean indicating whether the write was successful.
     pub fn write(self: *Client) !void {
         var buf = self.to_write;
         while (buf.len > 0) {

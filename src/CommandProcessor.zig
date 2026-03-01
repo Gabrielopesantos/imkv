@@ -10,12 +10,11 @@ const message_types = @import("message.zig");
 const Request = message_types.Request;
 const Response = message_types.Response;
 const Store = @import("Store.zig");
+const Config = @import("Config.zig");
 
 const log = std.log.scoped(.command_processor);
 
 const digest_len = hash.sha2.Sha256.digest_length;
-// TODO: Make pow_difficulty configurable via config file or environment variable.
-pub const pow_difficulty: u8 = 20;
 
 // Command event for thread-safe processing
 pub const CommandEvent = struct {
@@ -32,9 +31,10 @@ processing_done: Thread.Condition,
 currently_processing: ?*Client,
 should_stop: std.atomic.Value(bool),
 worker_thread: ?Thread,
-store: Store,
+store: *Store,
+config: *const Config,
 
-pub fn init(allocator: Allocator) CommandProcessor {
+pub fn init(allocator: Allocator, store: *Store, config: *const Config) CommandProcessor {
     return .{
         .allocator = allocator,
         .command_queue = .{},
@@ -45,14 +45,14 @@ pub fn init(allocator: Allocator) CommandProcessor {
         .currently_processing = null,
         .should_stop = std.atomic.Value(bool).init(false),
         .worker_thread = null,
-        .store = Store.init(allocator),
+        .store = store,
+        .config = config,
     };
 }
 
 pub fn deinit(self: *CommandProcessor) void {
     self.stop();
     self.command_queue.deinit(self.allocator);
-    self.store.deinit();
 }
 
 pub fn start(self: *CommandProcessor) !void {
@@ -72,7 +72,7 @@ pub fn stop(self: *CommandProcessor) void {
     }
 }
 
-pub fn queueDelimitedMessage(self: *CommandProcessor, client: *Client, message_text: []const u8) !void {
+pub fn enqueueMessage(self: *CommandProcessor, client: *Client, message_text: []const u8) !void {
     const owned = try self.allocator.dupe(u8, message_text);
     errdefer self.allocator.free(owned);
 
@@ -165,7 +165,7 @@ fn processCommand(self: *CommandProcessor, client: *Client, message_text: []cons
         return;
     };
 
-    const response = try self.dispatchCommand(client, request);
+    const response = try self.executeCommand(client, request);
     defer self.allocator.free(response);
     client.writeMessage(response) catch |err| switch (err) {
         error.PendingMessage => return err,
@@ -178,19 +178,19 @@ fn processCommand(self: *CommandProcessor, client: *Client, message_text: []cons
     };
 }
 
-fn dispatchCommand(self: *CommandProcessor, client: *Client, request: Request) ![]u8 {
+fn executeCommand(self: *CommandProcessor, client: *Client, request: Request) ![]u8 {
     switch (client.session.state) {
         .Connected => switch (request) {
             .connect => {
                 client.session.generateNonce();
                 client.session.state = .WaitingForPoW;
-                return Response.createChallenge(pow_difficulty, &client.session.nonce).toText(self.allocator);
+                return Response.createChallenge(self.config.pow_difficulty, &client.session.nonce).toText(self.allocator);
             },
             else => return Response.createError("expected CONNECT").toText(self.allocator),
         },
         .WaitingForPoW => switch (request) {
             .pow => |counter_str| {
-                if (verifyPoW(&client.session.nonce, counter_str, pow_difficulty)) {
+                if (verifyPoW(&client.session.nonce, counter_str, self.config.pow_difficulty)) {
                     client.session.state = .Ready;
                     return Response.createOk(null).toText(self.allocator);
                 } else {
@@ -202,7 +202,6 @@ fn dispatchCommand(self: *CommandProcessor, client: *Client, request: Request) !
         .Ready => switch (request) {
             .ping => return Response.createPong().toText(self.allocator),
             .put => |kv| {
-                // "DATA\r\n" (6) + value + 4-byte header must fit in write_buf (4096)
                 if (kv.value.len > 4086) {
                     return Response.createError("value too large").toText(self.allocator);
                 }
@@ -212,6 +211,7 @@ fn dispatchCommand(self: *CommandProcessor, client: *Client, request: Request) !
             .get => |key| {
                 if (try self.store.get(self.allocator, key)) |value| {
                     defer self.allocator.free(value);
+                    // "DATA\r\n" (6) + value + 4-byte header must fit in write_buf (4096)
                     return Response.createData(value).toText(self.allocator);
                 } else {
                     return Response.createError("not found").toText(self.allocator);

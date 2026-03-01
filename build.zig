@@ -14,6 +14,9 @@ pub fn build(b: *std.Build) void {
         .root_module = exe_mod,
     });
 
+    // Add args dependency
+    exe.root_module.addImport("args", b.dependency("args", .{ .target = target, .optimize = optimize }).module("args"));
+
     b.installArtifact(exe);
 
     // Test client executable

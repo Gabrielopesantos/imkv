@@ -12,18 +12,15 @@ const ClientList = client_types.ClientList;
 const ClientNode = client_types.ClientNode;
 const CommandProcessor = @import("CommandProcessor.zig");
 const ClientSession = @import("ClientSession.zig");
+const Config = @import("Config.zig");
 
 const log = std.log.scoped(.server);
-
-// 5 seconds
-const READ_TIMEOUT_MS = 5_000;
 
 // creates our polls and clients slices and is passed to Client.init
 // for it to create our read buffer.
 allocator: Allocator,
 
-// maximum # of allowed clients
-max: usize,
+config: *const Config,
 
 loop: Epoll,
 
@@ -40,12 +37,12 @@ client_node_pool: std.heap.MemoryPool(ClientNode),
 // Command processor for handling business logic
 command_processor: *CommandProcessor,
 
-pub fn init(allocator: Allocator, max: usize, command_processor: *CommandProcessor) !Server {
+pub fn init(allocator: Allocator, config: *const Config, command_processor: *CommandProcessor) !Server {
     const loop = try Epoll.init();
     errdefer loop.deinit();
 
     return .{
-        .max = max,
+        .config = config,
         .loop = loop,
         .connected = 0,
         .allocator = allocator,
@@ -91,7 +88,7 @@ pub fn run(self: *Server, address: std.net.Address) !void {
                     }
 
                     // Reset timeout on a read
-                    client.read_timeout = std.time.milliTimestamp() + READ_TIMEOUT_MS;
+                    client.read_timeout = std.time.milliTimestamp() + self.config.read_timeout_ms;
                     read_timeout_list.remove(&client.read_timeout_node.?.node);
                     read_timeout_list.append(&client.read_timeout_node.?.node);
 
@@ -162,7 +159,7 @@ fn enforceTimeout(self: *Server) !i32 {
 }
 
 fn accept(self: *Server, listener: posix.socket_t) !void {
-    const space = self.max - self.connected;
+    const space = @as(usize, self.config.max_concurrent_clients) - self.connected;
     for (0..space) |_| {
         var address: net.Address = undefined;
         var address_len: posix.socklen_t = @sizeOf(net.Address);
@@ -180,7 +177,7 @@ fn accept(self: *Server, listener: posix.socket_t) !void {
         };
         errdefer client.deinit(self.allocator);
 
-        client.read_timeout = std.time.milliTimestamp() + READ_TIMEOUT_MS;
+        client.read_timeout = std.time.milliTimestamp() + self.config.read_timeout_ms;
         client.read_timeout_node = try self.client_node_pool.create();
         errdefer self.client_node_pool.destroy(client.read_timeout_node.?);
 
@@ -199,7 +196,7 @@ fn handleClientRead(self: *Server, client: *Client) !void {
     const msg_text = try client.readMessage() orelse return;
 
     // Queue the raw message text for processing by worker thread
-    try self.command_processor.queueDelimitedMessage(client, msg_text);
+    try self.command_processor.enqueueMessage(client, msg_text);
 }
 
 fn removeFromEpoll(self: *Server, client: *Client) !void {
