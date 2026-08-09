@@ -10,6 +10,7 @@ address: std.net.Address,
 max_concurrent_clients: u32,
 read_timeout_ms: u32,
 pow_difficulty: u8,
+pow_max_attempts: u8,
 
 const Flags = struct {
     host: ?[]const u8 = null,
@@ -17,6 +18,7 @@ const Flags = struct {
     @"max-clients": u32 = 4096,
     @"read-timeout": u32 = 5_000,
     @"pow-difficulty": u8 = 20,
+    @"pow-max-attempts": u8 = 5,
 
     pub const shorthands = .{
         .h = "host",
@@ -40,5 +42,6 @@ pub fn parse(allocator: Allocator) Config {
         .max_concurrent_clients = flags.@"max-clients",
         .read_timeout_ms = flags.@"read-timeout",
         .pow_difficulty = flags.@"pow-difficulty",
+        .pow_max_attempts = flags.@"pow-max-attempts",
     };
 }

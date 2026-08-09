@@ -10,6 +10,7 @@ pub const ClientState = enum {
 
 state: ClientState,
 nonce: [32]u8 = undefined, // 32-byte buffer storing hex encoding of 16 random bytes
+pow_attempts: u8 = 0,
 
 pub fn init() Self {
     return .{ .state = .Connected };

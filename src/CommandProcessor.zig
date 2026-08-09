@@ -194,6 +194,10 @@ fn executeCommand(self: *CommandProcessor, client: *Client, request: Request) ![
                     client.session.state = .Ready;
                     return Response.createOk(null).toText(self.allocator);
                 } else {
+                    client.session.pow_attempts += 1;
+                    if (client.session.pow_attempts >= self.config.pow_max_attempts) {
+                        client.should_close = true;
+                    }
                     return Response.createError("invalid proof of work").toText(self.allocator);
                 }
             },

@@ -28,6 +28,10 @@ pub const Client = struct {
     // and we should expect no more data.
     read_closed: bool,
 
+    // Set by business logic (e.g. PoW attempt cap exceeded) to force the
+    // connection closed once the current write finishes flushing.
+    should_close: bool,
+
     // Used to read length-prefixed messages
     reader: Reader,
 
@@ -57,6 +61,7 @@ pub const Client = struct {
             .loop = loop,
             .session = session,
             .read_closed = false,
+            .should_close = false,
             .reader = reader,
             .socket = socket,
             .address = address,
@@ -136,7 +141,7 @@ pub const Client = struct {
             buf = buf[n..];
         } else {
             self.to_write = &.{};
-            if (self.read_closed) return error.Closed;
+            if (self.read_closed or self.should_close) return error.Closed;
             return self.loop.readMode(self);
         }
     }
