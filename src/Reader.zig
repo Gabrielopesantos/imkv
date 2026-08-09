@@ -4,8 +4,6 @@ const std = @import("std");
 const posix = std.posix;
 const Allocator = std.mem.Allocator;
 
-const log = std.log.scoped(.reader);
-
 const header_len: usize = 4; // 4-byte little-endian u32 length prefix
 
 /// Maximum allowed message payload length. 4080 payload + 4 header = 4084 bytes,
@@ -24,6 +22,7 @@ pos: usize = 0,
 start: usize = 0,
 
 pub fn init(allocator: Allocator, size: usize) !Reader {
+    std.debug.assert(size >= max_message_size + header_len);
     const buf = try allocator.alloc(u8, size);
     return .{
         .pos = 0,
@@ -50,8 +49,6 @@ pub fn readMessage(self: *Reader, socket: posix.socket_t) ![]u8 {
         }
         const pos = self.pos;
         const n = try posix.read(socket, buf[pos..]);
-        // NOTE: Why is there an empty read after a command?
-        log.debug("Received {d} bytes: {any}", .{ n, buf[pos .. pos + n] });
         if (n == 0) {
             return error.Closed;
         }
@@ -67,7 +64,7 @@ fn bufferedMessage(self: *Reader) !?[]u8 {
     std.debug.assert(pos >= start);
     const unprocessed = buf[start..pos];
     if (unprocessed.len < header_len) {
-        try self.ensureSpace(header_len - unprocessed.len);
+        try self.ensureSpace(header_len);
         return null;
     }
 

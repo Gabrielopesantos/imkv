@@ -25,7 +25,7 @@ pub const Request = union(enum) {
             return error.MissingCommandDelimiter;
 
         const cmd_str = msg[0..delimiter_idx];
-        const payload_str = std.mem.trim(u8, msg[delimiter_idx + 2 ..], " \t");
+        const payload_str = msg[delimiter_idx + 2 ..];
 
         if (std.mem.eql(u8, cmd_str, "CONNECT")) return .{ .connect = {} };
         if (std.mem.eql(u8, cmd_str, "PING")) return .{ .ping = {} };
@@ -36,7 +36,7 @@ pub const Request = union(enum) {
             const space_idx = std.mem.indexOf(u8, payload_str, " ") orelse
                 return error.MalformedPayload;
             const key = payload_str[0..space_idx];
-            const value = std.mem.trim(u8, payload_str[space_idx + 1 ..], " \t\r\n");
+            const value = payload_str[space_idx + 1 ..];
             return .{ .put = .{ .key = key, .value = value } };
         }
 

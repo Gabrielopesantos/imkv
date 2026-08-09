@@ -6,8 +6,6 @@ const linux = std.os.linux;
 const client_types = @import("client.zig");
 const Client = client_types.Client;
 
-const log = std.log.scoped(.epoll);
-
 pub const Event = union(enum) {
     accept: void,
     read: *Client,
@@ -88,13 +86,11 @@ pub fn removeClient(self: Epoll, client: *Client) !void {
 
 // Switch the client to read mode
 pub fn readMode(self: Epoll, client: *Client) !void {
-    log.debug("Setting client to read mode", .{});
     return self.setMode(client, linux.EPOLL.IN);
 }
 
 // Switch the client to write mode
 pub fn writeMode(self: Epoll, client: *Client) !void {
-    log.debug("Setting client to write mode", .{});
     return self.setMode(client, linux.EPOLL.OUT);
 }
 
