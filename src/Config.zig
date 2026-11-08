@@ -3,6 +3,7 @@ const Config = @This();
 const std = @import("std");
 const IpAddress = std.Io.net.IpAddress;
 const argsParser = @import("args");
+const Store = @import("Store.zig");
 
 const log = std.log.scoped(.config);
 
@@ -11,6 +12,7 @@ max_concurrent_clients: u32,
 read_timeout_ms: u32,
 pow_difficulty: u8,
 pow_max_attempts: u8,
+store_limits: Store.Limits,
 
 const Flags = struct {
     host: ?[]const u8 = null,
@@ -19,6 +21,8 @@ const Flags = struct {
     @"read-timeout": u32 = 5_000,
     @"pow-difficulty": u8 = 20,
     @"pow-max-attempts": u8 = 5,
+    @"max-keys": usize = (Store.Limits{}).max_keys,
+    @"max-store-bytes": usize = (Store.Limits{}).max_bytes,
 
     pub const shorthands = .{
         .h = "host",
@@ -43,5 +47,9 @@ pub fn parse(init: std.process.Init) Config {
         .read_timeout_ms = flags.@"read-timeout",
         .pow_difficulty = flags.@"pow-difficulty",
         .pow_max_attempts = flags.@"pow-max-attempts",
+        .store_limits = .{
+            .max_keys = flags.@"max-keys",
+            .max_bytes = flags.@"max-store-bytes",
+        },
     };
 }

@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const config = Config.parse(init);
 
-    var store = Store.init(init.gpa);
+    var store = Store.init(init.gpa, config.store_limits);
     defer store.deinit();
 
     // Run the server and the signal wait side by side. Whichever ends first

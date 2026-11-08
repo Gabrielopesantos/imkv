@@ -81,7 +81,10 @@ fn execute(ctx: *const Context, session: *ClientSession, request: Request, w: *I
         .Ready => switch (request) {
             .ping => Response.createPong(),
             .put => |kv| blk: {
-                try ctx.store.put(ctx.io, kv.key, kv.value);
+                ctx.store.put(ctx.io, kv.key, kv.value) catch |err| switch (err) {
+                    error.StoreFull => break :blk Response.createError("store full"),
+                    else => |e| return e,
+                };
                 break :blk Response.createOk(null);
             },
             .get => |key| {
