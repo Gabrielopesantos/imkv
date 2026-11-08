@@ -1,12 +1,12 @@
 const Config = @This();
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const IpAddress = std.Io.net.IpAddress;
 const argsParser = @import("args");
 
 const log = std.log.scoped(.config);
 
-address: std.net.Address,
+address: IpAddress,
 max_concurrent_clients: u32,
 read_timeout_ms: u32,
 pow_difficulty: u8,
@@ -26,14 +26,14 @@ const Flags = struct {
     };
 };
 
-pub fn parse(allocator: Allocator) Config {
-    var opts = argsParser.parseForCurrentProcess(Flags, allocator, .print) catch std.process.exit(1);
+pub fn parse(init: std.process.Init) Config {
+    var opts = argsParser.parseForCurrentProcess(Flags, init, .print) catch std.process.exit(1);
     defer opts.deinit();
 
     const flags = opts.options;
     const host = flags.host orelse "127.0.0.1";
-    const address = std.net.Address.parseIp(host, flags.port) catch |err| {
-        log.err("Invalid --host/--port: {}\n", .{err});
+    const address = IpAddress.parse(host, flags.port) catch |err| {
+        log.err("Invalid --host/--port: {}", .{err});
         std.process.exit(1);
     };
 

@@ -51,14 +51,14 @@ pub const Response = union(enum) {
     error_msg: []const u8,
     data: []const u8,
 
-    pub fn toText(self: Response, allocator: std.mem.Allocator) ![]u8 {
-        return switch (self) {
-            .pong => try std.fmt.allocPrint(allocator, "PONG\r\n", .{}),
-            .ok => |content| try std.fmt.allocPrint(allocator, "OK\r\n{s}", .{content orelse ""}),
-            .error_msg => |msg| try std.fmt.allocPrint(allocator, "ERROR\r\n{s}", .{msg}),
-            .data => |content| try std.fmt.allocPrint(allocator, "DATA\r\n{s}", .{content}),
-            .challenge => |ch| try std.fmt.allocPrint(allocator, "CHALLENGE\r\n{d} {s}", .{ ch.difficulty, ch.nonce }),
-        };
+    pub fn write(self: Response, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self) {
+            .pong => try w.writeAll("PONG\r\n"),
+            .ok => |content| try w.print("OK\r\n{s}", .{content orelse ""}),
+            .error_msg => |msg| try w.print("ERROR\r\n{s}", .{msg}),
+            .data => |content| try w.print("DATA\r\n{s}", .{content}),
+            .challenge => |ch| try w.print("CHALLENGE\r\n{d} {s}", .{ ch.difficulty, ch.nonce }),
+        }
     }
 
     pub fn createChallenge(difficulty: u8, nonce: []const u8) Response {
@@ -103,11 +103,11 @@ test "fromText ping" {
     try std.testing.expect(req == .ping);
 }
 
-test "toText challenge" {
-    const resp = Response.createChallenge(20, "nonce");
-    const text = try resp.toText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings("CHALLENGE\r\n20 nonce", text);
+test "write challenge" {
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try Response.createChallenge(20, "nonce").write(&w);
+    try std.testing.expectEqualStrings("CHALLENGE\r\n20 nonce", w.buffered());
 }
 
 test "fromText put missing space returns error" {

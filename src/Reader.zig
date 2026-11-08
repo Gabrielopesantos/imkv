@@ -1,15 +1,20 @@
 const Reader = @This();
 
 const std = @import("std");
-const posix = std.posix;
-const Allocator = std.mem.Allocator;
+const Io = std.Io;
 
-const header_len: usize = 4; // 4-byte little-endian u32 length prefix
+pub const header_len: usize = 4; // 4-byte little-endian u32 length prefix
 
 /// Maximum allowed message payload length. 4080 payload + 4 header = 4084 bytes,
 /// which fits comfortably in the 4096-byte read/write buffers. GET responses for
 /// a max-size value ("DATA\r\n" 6 + 4080 payload + 4 header = 4090) also fit.
 pub const max_message_size: u32 = 4080;
+
+/// Smallest buffer that can hold one max-size message with its header.
+pub const min_buffer_len: usize = max_message_size + header_len;
+
+pub const Error = error{ Closed, MessageTooLarge, BufferTooSmall } ||
+    Io.Operation.NetRead.Error || Io.OperateTimeoutError;
 
 // This is what we'll read into and where we'll look for a complete message
 buf: []u8,
@@ -21,38 +26,31 @@ pos: usize = 0,
 // This is where our next message starts at
 start: usize = 0,
 
-pub fn init(allocator: Allocator, size: usize) !Reader {
-    std.debug.assert(size >= max_message_size + header_len);
-    const buf = try allocator.alloc(u8, size);
-    return .{
-        .pos = 0,
-        .start = 0,
-        .buf = buf,
-    };
+pub fn init(buf: []u8) Reader {
+    std.debug.assert(buf.len >= min_buffer_len);
+    return .{ .buf = buf };
 }
 
-pub fn deinit(self: *const Reader, allocator: Allocator) void {
-    allocator.free(self.buf);
-}
-
-/// In non-blocking mode `posix.read` returns WouldBlock after at most one call,
-/// so this loop issues at most one syscall per invocation. The loop exists to
-/// extract multiple already-buffered complete messages without an extra syscall:
-/// after a successful read, `bufferedMessage` is called again before yielding
-/// control back to epoll.
-pub fn readMessage(self: *Reader, socket: posix.socket_t) ![]u8 {
-    var buf = self.buf;
-
+/// Returns the next length-prefixed message. Already-buffered complete
+/// messages are returned without a syscall, so pipelined messages are never
+/// stalled. Each socket read waits at most `timeout`.
+///
+/// The returned slice aliases `buf` and is valid only until the next call.
+pub fn readMessage(self: *Reader, io: Io, stream: Io.net.Stream, timeout: Io.Timeout) Error![]u8 {
     while (true) {
         if (try self.bufferedMessage()) |msg| {
             return msg;
         }
-        const pos = self.pos;
-        const n = try posix.read(socket, buf[pos..]);
+        var data: [1][]u8 = .{self.buf[self.pos..]};
+        const result = try io.operateTimeout(.{ .net_read = .{
+            .socket_handle = stream.socket.handle,
+            .data = &data,
+        } }, timeout);
+        const n = (try result.net_read).data_len;
         if (n == 0) {
             return error.Closed;
         }
-        self.pos = pos + n;
+        self.pos += n;
     }
 }
 
