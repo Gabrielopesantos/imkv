@@ -28,14 +28,14 @@ jobs:
         run: |
           set -e
 
-          zig build run &
+          ./zig-out/bin/imkv &
           SERVER_PID=$!
+          trap 'kill $SERVER_PID' EXIT
 
           echo "Waiting for server..."
-          for i in {1..5}; do
-            sleep 1
+          for _ in $(seq 1 50); do
+            if (exec 3<>/dev/tcp/127.0.0.1/8282) 2>/dev/null; then break; fi
+            sleep 0.1
           done
 
-          zig build test-client
-
-          kill $SERVER_PID
+          ./zig-out/bin/test_client
