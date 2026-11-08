@@ -41,6 +41,7 @@ pub fn build(b: *std.Build) void {
     // Run test client
     const run_test_client = b.addRunArtifact(test_client);
     run_test_client.step.dependOn(b.getInstallStep());
+    run_test_client.addPassthruArgs();
     const run_test_client_step = b.step("test-client", "Run the test client");
     run_test_client_step.dependOn(&run_test_client.step);
 

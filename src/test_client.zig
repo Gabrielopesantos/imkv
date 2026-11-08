@@ -1,4 +1,5 @@
 // E2E test client: CONNECT -> PoW -> PUT/GET/DELETE/PING with assertions
+// Usage: test_client [host] [port]   (defaults: 127.0.0.1 8282)
 const std = @import("std");
 const Io = std.Io;
 const pow = @import("pow.zig");
@@ -12,7 +13,12 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const allocator = init.gpa;
 
-    const address = try Io.net.IpAddress.parse("127.0.0.1", 8282);
+    var args = init.minimal.args.iterate();
+    _ = args.skip(); // program name
+    const host = args.next() orelse "127.0.0.1";
+    const port = if (args.next()) |p| try std.fmt.parseInt(u16, p, 10) else 8282;
+
+    const address = try Io.net.IpAddress.parse(host, port);
     const stream = try address.connect(io, .{ .mode = .stream });
     defer stream.close(io);
 

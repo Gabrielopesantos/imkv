@@ -2,19 +2,17 @@
 """CLI client for the imkv server.
 
 Usage:
-  python send.py [--verbose] ping
-  python send.py [--verbose] get <key>
-  python send.py [--verbose] put <key> <value>
-  python send.py [--verbose] delete <key>
+  python send.py [--host HOST] [--port PORT] [--verbose] ping
+  python send.py [--host HOST] [--port PORT] [--verbose] get <key>
+  python send.py [--host HOST] [--port PORT] [--verbose] put <key> <value>
+  python send.py [--host HOST] [--port PORT] [--verbose] delete <key>
 """
 
+import argparse
 import hashlib
 import socket
 import struct
 import sys
-
-HOST = "127.0.0.1"
-PORT = 8282
 
 
 def send_msg(sock: socket.socket, text: str, verbose: bool = False) -> None:
@@ -81,36 +79,24 @@ def handshake(sock: socket.socket, verbose: bool = False) -> None:
         raise RuntimeError(f"Expected OK after POW, got: {ok!r}")
 
 
-def run(command: str, args: list[str], verbose: bool = False) -> int:
-    commands = {
-        "ping": (0, 0, lambda _: "PING\r\n"),
-        "get": (1, 1, lambda a: f"GET\r\n{a[0]}"),
-        "delete": (1, 1, lambda a: f"DELETE\r\n{a[0]}"),
-        "put": (2, 2, lambda a: f"PUT\r\n{a[0]} {a[1]}"),
-    }
+COMMANDS = {
+    "ping": lambda a: "PING\r\n",
+    "get": lambda a: f"GET\r\n{a.key}",
+    "delete": lambda a: f"DELETE\r\n{a.key}",
+    "put": lambda a: f"PUT\r\n{a.key} {a.value}",
+}
 
-    if command not in commands:
-        print(f"Unknown command: {command!r}", file=sys.stderr)
-        print(f"Available commands: {', '.join(commands)}", file=sys.stderr)
-        return 1
 
-    min_args, max_args, build_msg = commands[command]
-    if not (min_args <= len(args) <= max_args):
-        expected = f"{min_args}" if min_args == max_args else f"{min_args}-{max_args}"
-        print(
-            f"'{command}' expects {expected} argument(s), got {len(args)}",
-            file=sys.stderr,
-        )
-        return 1
-
+def run(args: argparse.Namespace) -> int:
+    host, port, verbose = args.host, args.port, args.verbose
     try:
-        with socket.create_connection((HOST, PORT)) as sock:
+        with socket.create_connection((host, port)) as sock:
             handshake(sock, verbose)
-            send_msg(sock, build_msg(args), verbose)
+            send_msg(sock, COMMANDS[args.command](args), verbose)
             response = recv_msg(sock, verbose)
     except ConnectionRefusedError:
         print(
-            f"Connection refused - is the server running on {HOST}:{PORT}?",
+            f"Connection refused - is the server running on {host}:{port}?",
             file=sys.stderr,
         )
         return 1
@@ -131,19 +117,23 @@ def run(command: str, args: list[str], verbose: bool = False) -> int:
     return 0
 
 
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="CLI client for the imkv server.")
+    parser.add_argument("--host", default="127.0.0.1", help="server host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8282, help="server port (default: 8282)")
+    parser.add_argument("--verbose", action="store_true", help="print raw frames")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("ping")
+    sub.add_parser("get").add_argument("key")
+    sub.add_parser("delete").add_argument("key")
+    put = sub.add_parser("put")
+    put.add_argument("key")
+    put.add_argument("value")
+    return parser.parse_args(argv)
+
+
 def main() -> int:
-    argv = sys.argv[1:]
-    verbose = "--verbose" in argv
-    if verbose:
-        argv = [a for a in argv if a != "--verbose"]
-
-    if not argv:
-        print(__doc__.strip(), file=sys.stderr)
-        return 1
-
-    command = argv[0].lower()
-    args = argv[1:]
-    return run(command, args, verbose)
+    return run(parse_args(sys.argv[1:]))
 
 
 if __name__ == "__main__":
