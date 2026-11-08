@@ -1,7 +1,7 @@
-const Self = @This();
-
 const std = @import("std");
 const Io = std.Io;
+
+const Self = @This();
 
 pub const ClientState = enum {
     Connected, // Just connected, waiting for CONNECT

@@ -5,8 +5,15 @@
     zig-overlay.url = "github:mitchellh/zig-overlay";
   };
 
-  outputs = { self, nixpkgs, flake-utils, zig-overlay }:
-    flake-utils.lib.eachDefaultSystem (system:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      flake-utils,
+      zig-overlay,
+    }:
+    flake-utils.lib.eachDefaultSystem (
+      system:
       let
         pkgs = import nixpkgs { inherit system; };
         zig = zig-overlay.packages.${system}."0.17.1";
@@ -15,5 +22,6 @@
         devShells.default = pkgs.mkShell {
           buildInputs = [ zig ];
         };
-      });
+      }
+    );
 }

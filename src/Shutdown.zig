@@ -1,11 +1,11 @@
 //! Turns SIGINT and SIGTERM into a value that a task can wait for, so the
 //! server can stop cleanly and run its cleanup code.
-const Shutdown = @This();
-
 const std = @import("std");
 const Io = std.Io;
 const posix = std.posix;
 const linux = std.os.linux;
+
+const Shutdown = @This();
 
 fd: posix.fd_t,
 

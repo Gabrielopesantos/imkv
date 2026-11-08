@@ -3,13 +3,13 @@
 //! is told to close.
 const std = @import("std");
 const Io = std.Io;
-const Reader = @import("Reader.zig");
-const Command = @import("Command.zig");
+
 const ClientSession = @import("ClientSession.zig");
+const Command = @import("Command.zig");
+const max_response_len = Command.max_response_len;
+const Reader = @import("Reader.zig");
 
 const log = std.log.scoped(.connection);
-
-const max_response_len = Command.max_response_len;
 
 /// Task entry point. Always closes `stream` and returns the slot to `slots`.
 pub fn run(ctx: *const Command.Context, stream: Io.net.Stream, slots: *Io.Semaphore) Io.Cancelable!void {

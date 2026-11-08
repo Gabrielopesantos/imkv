@@ -2,6 +2,7 @@
 // Usage: test_client [host] [port]   (defaults: 127.0.0.1 8282)
 const std = @import("std");
 const Io = std.Io;
+
 const pow = @import("pow.zig");
 
 const Conn = struct {

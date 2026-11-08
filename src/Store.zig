@@ -1,8 +1,9 @@
-const Store = @This();
-
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const testing = std.testing;
+
+const Store = @This();
 
 pub const Limits = struct {
     max_keys: usize = 100_000,
@@ -84,8 +85,6 @@ pub fn delete(self: *Store, io: Io, key: []const u8) !void {
         self.allocator.free(kv.value);
     }
 }
-
-const testing = std.testing;
 
 test "put and get returns value" {
     var store = Store.init(testing.allocator, .{});

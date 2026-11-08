@@ -1,7 +1,8 @@
-const Reader = @This();
-
 const std = @import("std");
 const Io = std.Io;
+const testing = std.testing;
+
+const Reader = @This();
 
 pub const header_len: usize = 4; // 4-byte little-endian u32 length prefix
 
@@ -98,8 +99,6 @@ fn ensureSpace(self: *Reader, space: usize) error{BufferTooSmall}!void {
     self.start = 0;
     self.pos = unprocessed.len;
 }
-
-const testing = std.testing;
 
 fn frame(comptime payload: []const u8) [header_len + payload.len]u8 {
     var out: [header_len + payload.len]u8 = undefined;

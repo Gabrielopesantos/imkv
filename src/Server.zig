@@ -1,10 +1,11 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const Config = @import("Config.zig");
-const Store = @import("Store.zig");
+
 const Command = @import("Command.zig");
+const Config = @import("Config.zig");
 const Connection = @import("Connection.zig");
+const Store = @import("Store.zig");
 
 const log = std.log.scoped(.server);
 

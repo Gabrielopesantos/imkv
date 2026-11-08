@@ -3,14 +3,15 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+
+const ClientSession = @import("ClientSession.zig");
+const Config = @import("Config.zig");
 const message_types = @import("message.zig");
 const Request = message_types.Request;
 const Response = message_types.Response;
-const Store = @import("Store.zig");
-const Config = @import("Config.zig");
-const ClientSession = @import("ClientSession.zig");
-const Reader = @import("Reader.zig");
 const pow = @import("pow.zig");
+const Reader = @import("Reader.zig");
+const Store = @import("Store.zig");
 
 const log = std.log.scoped(.command);
 
