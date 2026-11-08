@@ -29,18 +29,23 @@ pub const Request = union(enum) {
 
         if (std.mem.eql(u8, cmd_str, "CONNECT")) return .{ .connect = {} };
         if (std.mem.eql(u8, cmd_str, "PING")) return .{ .ping = {} };
-        if (std.mem.eql(u8, cmd_str, "GET")) return .{ .get = payload_str };
-        if (std.mem.eql(u8, cmd_str, "DELETE")) return .{ .delete = payload_str };
+        if (std.mem.eql(u8, cmd_str, "GET")) return .{ .get = try nonEmpty(payload_str) };
+        if (std.mem.eql(u8, cmd_str, "DELETE")) return .{ .delete = try nonEmpty(payload_str) };
         if (std.mem.eql(u8, cmd_str, "POW")) return .{ .pow = payload_str };
         if (std.mem.eql(u8, cmd_str, "PUT")) {
             const space_idx = std.mem.indexOf(u8, payload_str, " ") orelse
                 return error.MalformedPayload;
-            const key = payload_str[0..space_idx];
+            const key = try nonEmpty(payload_str[0..space_idx]);
             const value = payload_str[space_idx + 1 ..];
             return .{ .put = .{ .key = key, .value = value } };
         }
 
         return error.InvalidCommand;
+    }
+
+    fn nonEmpty(key: []const u8) FromTextError![]const u8 {
+        if (key.len == 0) return error.MalformedPayload;
+        return key;
     }
 };
 
@@ -113,4 +118,16 @@ test "write challenge" {
 test "fromText put missing space returns error" {
     const result = Request.fromText("PUT\r\nonly_key");
     try std.testing.expectError(error.MalformedPayload, result);
+}
+
+test "fromText empty key returns error" {
+    try std.testing.expectError(error.MalformedPayload, Request.fromText("GET\r\n"));
+    try std.testing.expectError(error.MalformedPayload, Request.fromText("DELETE\r\n"));
+    try std.testing.expectError(error.MalformedPayload, Request.fromText("PUT\r\n value"));
+}
+
+test "fromText put empty value is allowed" {
+    const req = try Request.fromText("PUT\r\nkey ");
+    try std.testing.expectEqualStrings("key", req.put.key);
+    try std.testing.expectEqualStrings("", req.put.value);
 }
