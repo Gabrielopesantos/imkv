@@ -3,7 +3,6 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const Sha256 = std.crypto.hash.sha2.Sha256;
 const message_types = @import("message.zig");
 const Request = message_types.Request;
 const Response = message_types.Response;
@@ -11,6 +10,7 @@ const Store = @import("Store.zig");
 const Config = @import("Config.zig");
 const ClientSession = @import("ClientSession.zig");
 const Reader = @import("Reader.zig");
+const pow = @import("pow.zig");
 
 const log = std.log.scoped(.command);
 
@@ -66,7 +66,7 @@ fn execute(ctx: *const Context, session: *ClientSession, request: Request, w: *I
         },
         .WaitingForPoW => switch (request) {
             .pow => |counter_str| blk: {
-                if (verifyPoW(&session.nonce, counter_str, ctx.config.pow_difficulty)) {
+                if (pow.verify(&session.nonce, counter_str, ctx.config.pow_difficulty)) {
                     session.state = .Ready;
                     break :blk Response.createOk(null);
                 }
@@ -101,55 +101,4 @@ fn execute(ctx: *const Context, session: *ClientSession, request: Request, w: *I
         },
     };
     try response.write(w);
-}
-
-fn verifyPoW(nonce: *const [32]u8, counter_str: []const u8, difficulty: u8) bool {
-    var hasher = Sha256.init(.{});
-    hasher.update(nonce);
-    hasher.update(":");
-    hasher.update(counter_str);
-    var digest: [Sha256.digest_length]u8 = undefined;
-    hasher.final(&digest);
-    return checkLeadingZeroBits(digest, difficulty);
-}
-
-fn checkLeadingZeroBits(digest: [32]u8, bits: u8) bool {
-    var counted: u32 = 0;
-    for (digest) |byte| {
-        counted += @clz(byte);
-        if (byte != 0) break;
-    }
-    return counted >= bits;
-}
-
-test "checkLeadingZeroBits all-zero passes 32" {
-    const digest: [32]u8 = @splat(0);
-    try std.testing.expect(checkLeadingZeroBits(digest, 32));
-}
-
-test "checkLeadingZeroBits 0xFF fails 1" {
-    var digest: [32]u8 = @splat(0);
-    digest[0] = 0xFF;
-    try std.testing.expect(!checkLeadingZeroBits(digest, 1));
-}
-
-test "checkLeadingZeroBits 0x0F has 4 leading zero bits" {
-    var digest: [32]u8 = @splat(0);
-    digest[0] = 0x0F;
-    try std.testing.expect(checkLeadingZeroBits(digest, 4));
-    try std.testing.expect(!checkLeadingZeroBits(digest, 5));
-}
-
-test "checkLeadingZeroBits 0x00 0x0F has 12 leading zero bits" {
-    var digest: [32]u8 = @splat(0);
-    digest[0] = 0x00;
-    digest[1] = 0x0F;
-    try std.testing.expect(checkLeadingZeroBits(digest, 12));
-    try std.testing.expect(!checkLeadingZeroBits(digest, 13));
-}
-
-test "verifyPoW difficulty 0 always passes" {
-    const nonce: [32]u8 = @splat('a');
-    try std.testing.expect(verifyPoW(&nonce, "0", 0));
-    try std.testing.expect(verifyPoW(&nonce, "999", 0));
 }

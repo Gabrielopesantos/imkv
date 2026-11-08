@@ -1,7 +1,7 @@
 // E2E test client: CONNECT -> PoW -> PUT/GET/DELETE/PING with assertions
 const std = @import("std");
 const Io = std.Io;
-const sha256 = std.crypto.hash.sha2.Sha256;
+const pow = @import("pow.zig");
 
 const Conn = struct {
     reader: *Io.Reader,
@@ -38,8 +38,8 @@ pub fn main(init: std.process.Init) !void {
     const nonce = challenge_payload[space_idx + 1 ..];
 
     // 2. Solve PoW and send POW response
-    var counter_buf: [32]u8 = undefined;
-    const counter_str = solvePoW(nonce, difficulty, &counter_buf);
+    var counter_buf: [20]u8 = undefined;
+    const counter_str = pow.solve(nonce, difficulty, &counter_buf);
     const pow_msg = try std.fmt.allocPrint(allocator, "POW\r\n{s}", .{counter_str});
     defer allocator.free(pow_msg);
     try writeMessage(socket, pow_msg);
@@ -101,32 +101,6 @@ pub fn main(init: std.process.Init) !void {
 fn readMessage(conn: Conn, allocator: std.mem.Allocator) ![]u8 {
     const len = try conn.reader.takeInt(u32, .little);
     return allocator.dupe(u8, try conn.reader.take(len));
-}
-
-fn solvePoW(nonce: []const u8, difficulty: u8, buf: []u8) []u8 {
-    var counter: u64 = 0;
-    while (true) {
-        const counter_str = std.fmt.bufPrint(buf, "{d}", .{counter}) catch unreachable;
-        var hasher = sha256.init(.{});
-        hasher.update(nonce);
-        hasher.update(":");
-        hasher.update(counter_str);
-        var digest: [32]u8 = undefined;
-        hasher.final(&digest);
-        if (leadingZeroBits(&digest) >= difficulty) {
-            return counter_str;
-        }
-        counter += 1;
-    }
-}
-
-fn leadingZeroBits(digest: *const [32]u8) u32 {
-    var counted: u32 = 0;
-    for (digest) |byte| {
-        counted += @clz(byte);
-        if (byte != 0) break;
-    }
-    return counted;
 }
 
 fn writeMessage(conn: Conn, msg: []const u8) !void {
