@@ -10,8 +10,19 @@ const Response = message_types.Response;
 const Store = @import("Store.zig");
 const Config = @import("Config.zig");
 const ClientSession = @import("ClientSession.zig");
+const Reader = @import("Reader.zig");
 
 const log = std.log.scoped(.command);
+
+/// Largest response payload; with the length header it fills one 4 KiB frame.
+pub const max_response_len = 4096 - Reader.header_len;
+
+// A stored value comes from one request, so it is shorter than
+// `Reader.max_message_size`. This makes sure the GET response for any stored
+// value fits in one response frame, so PUT needs no runtime size check.
+comptime {
+    std.debug.assert(Reader.max_message_size + "DATA\r\n".len <= max_response_len);
+}
 
 /// Shared, read-only state that every connection uses.
 pub const Context = struct {
@@ -70,9 +81,6 @@ fn execute(ctx: *const Context, session: *ClientSession, request: Request, w: *I
         .Ready => switch (request) {
             .ping => Response.createPong(),
             .put => |kv| blk: {
-                if (kv.value.len > 4086) {
-                    break :blk Response.createError("value too large");
-                }
                 try ctx.store.put(ctx.io, kv.key, kv.value);
                 break :blk Response.createOk(null);
             },

@@ -9,8 +9,7 @@ const ClientSession = @import("ClientSession.zig");
 
 const log = std.log.scoped(.connection);
 
-/// Largest response payload; with the 4-byte header it fills one 4 KiB frame.
-const max_response_len = 4096 - Reader.header_len;
+const max_response_len = Command.max_response_len;
 
 /// Task entry point. Always closes `stream` and returns the slot to `slots`.
 pub fn run(ctx: *const Command.Context, stream: Io.net.Stream, slots: *Io.Semaphore) Io.Cancelable!void {
