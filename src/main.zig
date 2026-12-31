@@ -1,31 +1,41 @@
 const std = @import("std");
-const net = std.net;
-const posix = std.posix;
-const Allocator = std.mem.Allocator;
+const Io = std.Io;
 
 const Config = @import("Config.zig");
 const Server = @import("Server.zig");
-const CommandProcessor = @import("CommandProcessor.zig");
+const Shutdown = @import("Shutdown.zig");
 const Store = @import("Store.zig");
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const allocator = gpa.allocator();
+const log = std.log.scoped(.main);
 
-    const config = Config.parse(allocator);
+pub fn main(init: std.process.Init) !void {
+    // Must run before any thread starts; see Shutdown.init.
+    const shutdown = try Shutdown.init();
+    defer shutdown.deinit();
 
-    var store = Store.init(allocator);
+    const io = init.io;
+    const config = Config.parse(init);
+
+    var store = Store.init(init.gpa, config.store_limits);
     defer store.deinit();
 
-    // Initialize command processor and start worker thread
-    var command_processor = CommandProcessor.init(allocator, &store, &config);
-    defer command_processor.deinit();
-    try command_processor.start();
+    // Run the server and the signal wait side by side. Whichever ends first
+    // cancels the other: a signal stops the server, and a server error (for
+    // example AddressInUse) stops the signal wait.
+    const Outcome = union(enum) {
+        server: @typeInfo(@TypeOf(Server.run)).@"fn".return_type.?,
+        signal: Io.File.ReadStreamingError!u32,
+    };
+    var buffer: [2]Outcome = undefined;
+    var select: Io.Select(Outcome) = .init(io, &buffer);
+    try select.concurrent(.server, Server.run, .{ io, init.gpa, &config, &store });
+    try select.concurrent(.signal, Shutdown.wait, .{ shutdown, io });
 
-    // Initialize server with command processor reference
-    var server = try Server.init(allocator, &config, &command_processor);
-    defer server.deinit();
+    const first = try select.await();
+    _ = select.cancel();
 
-    try server.run(config.address);
-    std.debug.print("Server stopped\n", .{});
+    switch (first) {
+        .server => |result| return result,
+        .signal => |result| log.info("Received signal {d}, shutting down", .{try result}),
+    }
 }

@@ -33,9 +33,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
@@ -43,6 +41,7 @@ pub fn build(b: *std.Build) void {
     // Run test client
     const run_test_client = b.addRunArtifact(test_client);
     run_test_client.step.dependOn(b.getInstallStep());
+    run_test_client.addPassthruArgs();
     const run_test_client_step = b.step("test-client", "Run the test client");
     run_test_client_step.dependOn(&run_test_client.step);
 

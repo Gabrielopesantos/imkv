@@ -1,9 +1,7 @@
 test {
     _ = @import("message.zig");
-}
-test {
     _ = @import("Store.zig");
-}
-test {
-    _ = @import("CommandProcessor.zig");
+    _ = @import("Command.zig");
+    _ = @import("Reader.zig");
+    _ = @import("pow.zig");
 }

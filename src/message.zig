@@ -29,18 +29,23 @@ pub const Request = union(enum) {
 
         if (std.mem.eql(u8, cmd_str, "CONNECT")) return .{ .connect = {} };
         if (std.mem.eql(u8, cmd_str, "PING")) return .{ .ping = {} };
-        if (std.mem.eql(u8, cmd_str, "GET")) return .{ .get = payload_str };
-        if (std.mem.eql(u8, cmd_str, "DELETE")) return .{ .delete = payload_str };
+        if (std.mem.eql(u8, cmd_str, "GET")) return .{ .get = try nonEmpty(payload_str) };
+        if (std.mem.eql(u8, cmd_str, "DELETE")) return .{ .delete = try nonEmpty(payload_str) };
         if (std.mem.eql(u8, cmd_str, "POW")) return .{ .pow = payload_str };
         if (std.mem.eql(u8, cmd_str, "PUT")) {
             const space_idx = std.mem.indexOf(u8, payload_str, " ") orelse
                 return error.MalformedPayload;
-            const key = payload_str[0..space_idx];
+            const key = try nonEmpty(payload_str[0..space_idx]);
             const value = payload_str[space_idx + 1 ..];
             return .{ .put = .{ .key = key, .value = value } };
         }
 
         return error.InvalidCommand;
+    }
+
+    fn nonEmpty(key: []const u8) FromTextError![]const u8 {
+        if (key.len == 0) return error.MalformedPayload;
+        return key;
     }
 };
 
@@ -51,14 +56,14 @@ pub const Response = union(enum) {
     error_msg: []const u8,
     data: []const u8,
 
-    pub fn toText(self: Response, allocator: std.mem.Allocator) ![]u8 {
-        return switch (self) {
-            .pong => try std.fmt.allocPrint(allocator, "PONG\r\n", .{}),
-            .ok => |content| try std.fmt.allocPrint(allocator, "OK\r\n{s}", .{content orelse ""}),
-            .error_msg => |msg| try std.fmt.allocPrint(allocator, "ERROR\r\n{s}", .{msg}),
-            .data => |content| try std.fmt.allocPrint(allocator, "DATA\r\n{s}", .{content}),
-            .challenge => |ch| try std.fmt.allocPrint(allocator, "CHALLENGE\r\n{d} {s}", .{ ch.difficulty, ch.nonce }),
-        };
+    pub fn write(self: Response, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self) {
+            .pong => try w.writeAll("PONG\r\n"),
+            .ok => |content| try w.print("OK\r\n{s}", .{content orelse ""}),
+            .error_msg => |msg| try w.print("ERROR\r\n{s}", .{msg}),
+            .data => |content| try w.print("DATA\r\n{s}", .{content}),
+            .challenge => |ch| try w.print("CHALLENGE\r\n{d} {s}", .{ ch.difficulty, ch.nonce }),
+        }
     }
 
     pub fn createChallenge(difficulty: u8, nonce: []const u8) Response {
@@ -103,14 +108,26 @@ test "fromText ping" {
     try std.testing.expect(req == .ping);
 }
 
-test "toText challenge" {
-    const resp = Response.createChallenge(20, "nonce");
-    const text = try resp.toText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    try std.testing.expectEqualStrings("CHALLENGE\r\n20 nonce", text);
+test "write challenge" {
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try Response.createChallenge(20, "nonce").write(&w);
+    try std.testing.expectEqualStrings("CHALLENGE\r\n20 nonce", w.buffered());
 }
 
 test "fromText put missing space returns error" {
     const result = Request.fromText("PUT\r\nonly_key");
     try std.testing.expectError(error.MalformedPayload, result);
+}
+
+test "fromText empty key returns error" {
+    try std.testing.expectError(error.MalformedPayload, Request.fromText("GET\r\n"));
+    try std.testing.expectError(error.MalformedPayload, Request.fromText("DELETE\r\n"));
+    try std.testing.expectError(error.MalformedPayload, Request.fromText("PUT\r\n value"));
+}
+
+test "fromText put empty value is allowed" {
+    const req = try Request.fromText("PUT\r\nkey ");
+    try std.testing.expectEqualStrings("key", req.put.key);
+    try std.testing.expectEqualStrings("", req.put.value);
 }
